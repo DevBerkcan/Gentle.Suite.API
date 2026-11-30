@@ -788,18 +788,9 @@ public class SubscriptionServiceImpl : ISubscriptionService
         if (s.PaymentMethod == req.PaymentMethod) return await GetByIdAsync(sid, ct);
 
         SubscriptionPayment.Apply(s, req.PaymentMethod);
-        var stopped = new List<string>();
-        if (req.PaymentMethod == SubscriptionPaymentMethod.Transfer)
-        {
-            var scheduled = await _db.Invoices.Where(i => i.SubscriptionId == sid && i.PaymentCollectionStatus == "scheduled" &&
-                i.Status != InvoiceStatus.Paid && i.Status != InvoiceStatus.Cancelled).ToListAsync(ct);
-            foreach (var inv in scheduled)
-            {
-                inv.PaymentCollectionStatus = null;
-                inv.PaymentCollectionDueDate = null;
-                stopped.Add(inv.InvoiceNumber);
-            }
-        }
+        var stopped = req.PaymentMethod == SubscriptionPaymentMethod.Transfer
+            ? await SubscriptionPayment.StopScheduledCollectionsAsync(_db, sid, ct)
+            : new List<string>();
         await _db.SaveChangesAsync(ct);
 
         var title = s.IsInstallmentPlan ? (s.InstallmentSourceTitle ?? s.Plan.Name) : s.Plan.Name;
@@ -957,7 +948,13 @@ public class SubscriptionServiceImpl : ISubscriptionService
         var subscription = await BuildSubscriptionAsync(customerId, line.SubscriptionPlanId.Value, quote, quoteLineId, line.Total, null, null, ct);
         return await GetByIdAsync(subscription.Id, ct);
     }
-    public async Task UpdateStatusAsync(Guid sid, UpdateSubscriptionStatusRequest req, CancellationToken ct) { var s = await _db.CustomerSubscriptions.FindAsync(new object[] { sid }, ct) ?? throw new KeyNotFoundException(); if (req.Status == SubscriptionStatus.Active && (!SubscriptionPayment.IsPaymentReady(s) || !s.BusinessCustomerConfirmed)) throw new InvalidOperationException("Das Abonnement kann erst mit bestätigter B2B-Vertragsgrundlage und gültigem Mollie-Mandat (oder Zahlungsart Überweisung) aktiviert werden."); s.Status = req.Status; if (req.Status == SubscriptionStatus.Paused) s.PausedAt = DateTimeOffset.UtcNow; if (req.Status == SubscriptionStatus.Cancelled) { s.CancelledAt = DateTimeOffset.UtcNow; s.CancellationReason = req.Reason; s.EndDate = DateTimeOffset.UtcNow; } await _db.SaveChangesAsync(ct); }
+    public async Task UpdateStatusAsync(Guid sid, UpdateSubscriptionStatusRequest req, CancellationToken ct) { var s = await _db.CustomerSubscriptions.FindAsync(new object[] { sid }, ct) ?? throw new KeyNotFoundException(); if (req.Status == SubscriptionStatus.Active && (!SubscriptionPayment.IsPaymentReady(s) || !s.BusinessCustomerConfirmed)) throw new InvalidOperationException("Das Abonnement kann erst mit bestätigter B2B-Vertragsgrundlage und gültigem Mollie-Mandat (oder Zahlungsart Überweisung) aktiviert werden."); s.Status = req.Status; if (req.Status == SubscriptionStatus.Paused) s.PausedAt = DateTimeOffset.UtcNow; if (req.Status == SubscriptionStatus.Cancelled) { s.CancelledAt = DateTimeOffset.UtcNow; s.CancellationReason = req.Reason; s.EndDate = DateTimeOffset.UtcNow; }
+        // Gekündigt: bereits erstellte, aber noch nicht gestartete Einzüge dürfen nicht mehr abgebucht werden.
+        var stopped = req.Status == SubscriptionStatus.Cancelled ? await SubscriptionPayment.StopScheduledCollectionsAsync(_db, sid, ct) : new List<string>();
+        await _db.SaveChangesAsync(ct);
+        if (stopped.Count > 0)
+            await _activity.LogAsync(s.CustomerId, "Subscription", s.Id, "CollectionStoppedOnCancel",
+                $"Abo gekündigt – geplanter Mollie-Einzug gestoppt für {string.Join(", ", stopped)}. Die Rechnung(en) bleiben offen: stornieren oder zur Überweisung nachverfolgen.", ct: ct); }
     public async Task ConfirmAsync(Guid sid, CancellationToken ct) { var s = await _db.CustomerSubscriptions.FindAsync(new object[] { sid }, ct) ?? throw new KeyNotFoundException(); if (!SubscriptionPayment.IsPaymentReady(s) || !s.BusinessCustomerConfirmed) throw new InvalidOperationException("Das Abonnement kann erst mit bestätigter B2B-Vertragsgrundlage und gültigem Mollie-Mandat (oder Zahlungsart Überweisung) aktiviert werden."); s.Status = SubscriptionStatus.Active; s.ConfirmedAt = DateTimeOffset.UtcNow; await _db.SaveChangesAsync(ct); }
     public async Task<List<SubscriptionInvoiceDto>> GetInvoicesAsync(Guid sid, CancellationToken ct)
     {

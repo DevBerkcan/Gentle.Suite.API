@@ -27,6 +27,24 @@ public static class SubscriptionPayment
         }
     }
 
+    public static bool IsEnded(CustomerSubscription s) => s.Status is SubscriptionStatus.Cancelled or SubscriptionStatus.Expired;
+
+    /// <summary>Stoppt noch nicht gestartete Mollie-Einzüge ("scheduled") eines Abos — z. B. bei Kündigung oder Wechsel auf
+    /// Überweisung. Die Rechnung selbst bleibt unverändert offen (Storno/Überweisung entscheidet das Team); bereits bei der
+    /// Bank liegende Einzüge (open/pending/authorized) lassen sich nicht mehr zurückholen und laufen zu Ende.
+    /// Speichert nicht — der Aufrufer ruft SaveChanges. Gibt die betroffenen Rechnungsnummern zurück.</summary>
+    public static async Task<List<string>> StopScheduledCollectionsAsync(AppDbContext db, Guid subscriptionId, CancellationToken ct)
+    {
+        var scheduled = await db.Invoices.Where(i => i.SubscriptionId == subscriptionId && i.PaymentCollectionStatus == "scheduled" &&
+            i.Status != InvoiceStatus.Paid && i.Status != InvoiceStatus.Cancelled).ToListAsync(ct);
+        foreach (var inv in scheduled)
+        {
+            inv.PaymentCollectionStatus = null;
+            inv.PaymentCollectionDueDate = null;
+        }
+        return scheduled.Select(i => i.InvoiceNumber).ToList();
+    }
+
     /// <summary>Text für die Zahlungsbedingungen einer Überweisungs-Rechnung.</summary>
     public static string TransferTerms(decimal grossTotal, DateTimeOffset dueDate, string invoiceNumber) =>
         $"Bitte überweisen Sie den Rechnungsbetrag von {grossTotal.ToString("N2", System.Globalization.CultureInfo.GetCultureInfo("de-DE"))} € bis zum {dueDate:dd.MM.yyyy} " +
