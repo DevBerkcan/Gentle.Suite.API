@@ -693,8 +693,9 @@ public sealed class MolliePaymentService : IMolliePaymentService
         if (invoice.Status == InvoiceStatus.Paid) return;
         var subscription = (invoice.SubscriptionId == null ? null : await SubscriptionsWithDetails().FirstOrDefaultAsync(s => s.Id == invoice.SubscriptionId, ct))
             ?? throw new InvalidOperationException("Die Rechnung gehört zu keinem Abonnement.");
-        // Zahlungsart Überweisung: nie einziehen. Ein noch geplanter Einzug (z. B. Umstellung während eines Laufs) wird beendet.
-        if (SubscriptionPayment.IsTransfer(subscription) && invoice.PaymentCollectionStatus == "scheduled")
+        // Zahlungsart Überweisung oder Abo gekündigt/abgelaufen: nie (mehr) einziehen. Ein noch geplanter Einzug wird beendet —
+        // Sicherheitsnetz für Rechnungen, die vor der Kündigung bzw. vor diesem Fix geplant wurden.
+        if ((SubscriptionPayment.IsTransfer(subscription) || SubscriptionPayment.IsEnded(subscription)) && invoice.PaymentCollectionStatus == "scheduled")
         {
             invoice.PaymentCollectionStatus = null;
             invoice.PaymentCollectionDueDate = null;
