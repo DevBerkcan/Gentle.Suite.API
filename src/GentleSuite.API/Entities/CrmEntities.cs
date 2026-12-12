@@ -101,6 +101,9 @@ public class Customer : BaseEntity
     public string? MollieCustomerId { get; set; }
     public string? MollieMandateId { get; set; }
 
+    // E-Rechnung: Käuferreferenz (BT-10), bei Behörden die Leitweg-ID. Gesetzt → zusätzlich XRechnung-XML an jede Rechnungsmail.
+    public string? EInvoiceBuyerReference { get; set; }
+
     public List<Contact> Contacts { get; set; } = new();
     public List<Location> Locations { get; set; } = new();
     public List<CustomerService> DesiredServices { get; set; } = new();

@@ -254,7 +254,7 @@ public class ReminderJobs
                 var count = await _db.Expenses.CountAsync();
                 var newExp = new Expense
                 {
-                    ExpenseNumber = $"AU-{DateTime.UtcNow.Year}-{(count + 1):D4}",
+                    ExpenseNumber = $"AU-{GentleSuite.Infrastructure.Services.FiscalYear.Current}-{(count + 1):D4}",
                     Supplier = parent.Supplier,
                     SupplierTaxId = parent.SupplierTaxId,
                     ExpenseCategoryId = parent.ExpenseCategoryId,

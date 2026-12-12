@@ -37,13 +37,15 @@ public class CustomerDetailDto
     public string? DataSourceNote { get; set; }
     public DateTimeOffset? PrivacyNoticeSentAt { get; set; }
     public string? PrivacyNoticeVersion { get; set; }
+    public string? EInvoiceBuyerReference { get; set; }
 }
 public record CreateCustomerRequest(string CompanyName, string? Industry, string? Website, string? TaxId, string? VatId, CreateContactRequest PrimaryContact, CreateLocationRequest? PrimaryLocation, List<Guid>? DesiredServiceIds, OpportunitySource? DataSource = null, string? DataSourceNote = null);
 public record UpdatePrivacyNoticeRequest(string Version);
 public record CreateCustomerQuickRequest(string Email, string? CompanyName);
 public record CustomerIntakeSubmitRequest(string CompanyName, string FirstName, string LastName, string? Phone, string? Street, string? City, string? ZipCode, string? Country);
 public record CustomerIntakeInfoDto(string? CompanyName, string Email, bool AlreadyCompleted);
-public record UpdateCustomerRequest(string CompanyName, string? Industry, string? Website, string? TaxId, string? VatId, CustomerStatus Status);
+/// <summary>EInvoiceBuyerReference: null = unverändert lassen, "" = löschen.</summary>
+public record UpdateCustomerRequest(string CompanyName, string? Industry, string? Website, string? TaxId, string? VatId, CustomerStatus Status, string? EInvoiceBuyerReference = null);
 public record DuplicateCheckRequest(string CompanyName, string? Email, string? Phone, Guid? ExcludeCustomerId = null);
 public record DuplicateHitDto(Guid CustomerId, string CompanyName, string? ContactName, string? Email, string? Phone, string MatchType);
 public record DuplicateCheckResultDto(bool HasDuplicate, List<DuplicateHitDto> Matches);

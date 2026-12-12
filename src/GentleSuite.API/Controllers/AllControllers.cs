@@ -567,7 +567,7 @@ public class SettingsController(ICompanySettingsService svc, IFileStorageService
     [HttpGet("number-ranges"), Authorize(Policy = "AccountingOrAdmin")]
     public async Task<ActionResult<List<NumberRangeDto>>> GetNumberRanges([FromQuery] int? year = null)
     {
-        var y = year ?? DateTime.UtcNow.Year;
+        var y = year ?? GentleSuite.Infrastructure.Services.FiscalYear.Current;
         var ranges = await seq.GetRangesAsync(y);
         return Ok(ranges.Select(r => new NumberRangeDto(r.EntityType, r.Year, r.Prefix, r.NextValue, r.Padding)).ToList());
     }
