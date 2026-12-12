@@ -355,10 +355,7 @@ public class SubscriptionBillingJob
                             ["DueDate"] = inv.DueDate.ToString("dd.MM.yyyy"),
                         },
                         sub.CustomerId,
-                        attachments: new[]
-                        {
-                            new EmailAttachment($"Rechnung_{inv.InvoiceNumber}.pdf", pdfBytes, "application/pdf")
-                        },
+                        attachments: InvoiceServiceImpl.InvoiceAttachments(inv, co, pdfBytes, $"Rechnung_{inv.InvoiceNumber}.pdf"),
                         ct: CancellationToken.None);
 
                     inv.Status = InvoiceStatus.Sent;

@@ -409,7 +409,7 @@ public class PdfService : IPdfService
         var label = inv.Type == InvoiceType.Cancellation ? "Stornorechnung" : inv.Type == InvoiceType.CreditNote ? "Gutschrift" : "Rechnung";
         var isSmallBusiness = inv.TaxMode == TaxMode.SmallBusiness;
 
-        return Document.Create(c => c.Page(p =>
+        var document = Document.Create(c => c.Page(p =>
         {
             p.Size(PageSizes.A4);
             p.MarginTop(40);
@@ -730,7 +730,8 @@ public class PdfService : IPdfService
                     });
                 });
             });
-        })).GeneratePdf();
+        }));
+        return ZugferdPdf.Generate(document, inv, co);
     }
 
     /// <summary>

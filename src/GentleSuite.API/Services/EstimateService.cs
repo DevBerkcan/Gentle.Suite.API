@@ -238,7 +238,7 @@ public class EstimateServiceImpl : IEstimateService
         await Apply(e, req, ct);
         FiscalYear.EnsureOpen(e.Date, "eine Schätzung");
         if (!req.Status.HasValue) e.Status = EstimateStatus.Draft;
-        e.EstimateNumber = await _seq.NextNumberAsync("Estimate", DateTime.UtcNow.Year, "SC", 3, ct, includeYear: true);
+        e.EstimateNumber = await _seq.NextNumberAsync("Estimate", FiscalYear.Current, "SC", 3, ct, includeYear: true);
         _db.Estimates.Add(e);
         await _db.SaveChangesAsync(ct);
         await _activity.LogAsync(e.CustomerId, "Estimate", e.Id, "Created", $"Schätzung {e.EstimateNumber} ({e.Title}) angelegt", ct: ct);

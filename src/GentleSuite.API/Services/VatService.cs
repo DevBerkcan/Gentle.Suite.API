@@ -17,8 +17,9 @@ public class VatServiceImpl : IVatService
 
     public async Task<VatReportDto> GetVatReportAsync(int year, int month, CancellationToken ct)
     {
-        var from = new DateTimeOffset(year, month, 1, 0, 0, 0, TimeSpan.Zero);
-        var to = from.AddMonths(1);
+        // Monatsgrenzen nach Berliner Zeit (wie Belegdatum und Nummernkreise), nicht UTC.
+        var from = BerlinTime.Midnight(new DateTime(year, month, 1));
+        var to = BerlinTime.Midnight(new DateTime(year, month, 1).AddMonths(1));
 
         // Finalized invoices in period
         var invoices = await _db.Invoices.Include(i => i.Lines)
@@ -46,11 +47,16 @@ public class VatServiceImpl : IVatService
         // Subtract cancellations
         foreach (var inv in cancellations)
         {
+            // Stornozeilen sind bereits mit umgekehrtem Vorzeichen gespeichert (UnitPrice = -Original) → einfach addieren.
+            // Früher wurden sie nochmals abgezogen (doppelt negiert) und erhöhten so die Umsatzsteuer. Nur falls ein
+            // älteres Storno positiv gespeichert wäre (Brutto > 0), wird es umgedreht.
+            var factor = inv.GrossTotal > 0 ? -1m : 1m;
             foreach (var line in inv.Lines)
             {
-                if (line.VatPercent == 19) { outputVat19 -= line.VatAmount; netBase19 -= line.NetTotal; }
-                else if (line.VatPercent == 7) { outputVat7 -= line.VatAmount; netBase7 -= line.NetTotal; }
-                invoiceLines.Add(new VatReportLineDto(inv.InvoiceNumber, inv.InvoiceDate, $"[Storno] {line.Title}", -line.NetTotal, -line.VatAmount, line.VatPercent));
+                var net = factor * line.NetTotal; var vat = factor * line.VatAmount;
+                if (line.VatPercent == 19) { outputVat19 += vat; netBase19 += net; }
+                else if (line.VatPercent == 7) { outputVat7 += vat; netBase7 += net; }
+                invoiceLines.Add(new VatReportLineDto(inv.InvoiceNumber, inv.InvoiceDate, $"[Storno] {line.Title}", net, vat, line.VatPercent));
             }
         }
 
@@ -105,8 +111,8 @@ public class VatServiceImpl : IVatService
 
     public async Task<byte[]> ExportDatevAsync(DatevExportRequest req, CancellationToken ct)
     {
-        var from = new DateTimeOffset(req.Year, req.Month, 1, 0, 0, 0, TimeSpan.Zero);
-        var to = from.AddMonths(1);
+        var from = BerlinTime.Midnight(new DateTime(req.Year, req.Month, 1));
+        var to = BerlinTime.Midnight(new DateTime(req.Year, req.Month, 1).AddMonths(1));
         var co = await _db.CompanySettings.FirstOrDefaultAsync(ct);
         var sb = new StringBuilder();
 
@@ -125,13 +131,18 @@ public class VatServiceImpl : IVatService
 
             foreach (var inv in invoices)
             {
-                var sign = inv.Type == InvoiceType.Cancellation ? -1 : 1;
+                // DATEV erwartet positive Beträge; ein Storno ist die Gegenbuchung der Rechnung (umgekehrtes Soll/Haben-Kz).
+                // Stornozeilen sind negativ gespeichert — vorher ergab sign * negativ eine positive Buchung wie eine Rechnung.
+                // Ältere Stornos mit positiv gespeicherten Zeilen werden ebenfalls als Gegenbuchung behandelt.
+                var legacyPositiveStorno = inv.Type == InvoiceType.Cancellation && inv.GrossTotal > 0;
                 foreach (var line in inv.Lines)
                 {
                     var account = line.VatPercent == 19 ? "8400" : line.VatPercent == 7 ? "8300" : "8100";
-                    var amount = (sign * line.GrossTotal).ToString("F2").Replace(".", ",");
-                    var date = inv.InvoiceDate.ToString("ddMM");
-                    sb.AppendLine($"{amount};S;EUR;;;;\"{account}\";\"1400\";;{date};\"{inv.InvoiceNumber}\";;;\"{line.Title}\"");
+                    var effective = legacyPositiveStorno ? -line.GrossTotal : line.GrossTotal;
+                    var amount = Math.Abs(effective).ToString("F2").Replace(".", ",");
+                    var flag = effective < 0 ? "H" : "S";
+                    var date = BerlinTime.LocalDate(inv.InvoiceDate).ToString("ddMM");
+                    sb.AppendLine($"{amount};{flag};EUR;;;;\"{account}\";\"1400\";;{date};\"{inv.InvoiceNumber}\";;;\"{line.Title}\"");
                 }
             }
         }

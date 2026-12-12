@@ -61,7 +61,7 @@ public class CustomerServiceImpl : ICustomerService
         var duplicate = checkDuplicates ? await CheckDuplicateAsync(new DuplicateCheckRequest(req.CompanyName, req.PrimaryContact.Email, req.PrimaryContact.Phone), ct) : new DuplicateCheckResultDto(false, new());
         if (duplicate.HasDuplicate) throw new ArgumentException($"Dubletten erkannt ({string.Join(", ", duplicate.Matches.Select(m => m.MatchType).Distinct())}).");
 
-        var year = DateTime.UtcNow.Year;
+        var year = FiscalYear.Current;
         var number = await _seq.NextNumberAsync("Customer", year, "KD", 5, ct);
         var cust = new Customer { CompanyName = req.CompanyName, Industry = req.Industry, Website = req.Website, TaxId = req.TaxId, VatId = req.VatId, Status = CustomerStatus.Lead, CustomerNumber = number, DataSource = req.DataSource, DataSourceNote = req.DataSourceNote };
         cust.Contacts.Add(new Contact { FirstName = req.PrimaryContact.FirstName, LastName = req.PrimaryContact.LastName, Email = req.PrimaryContact.Email, Phone = req.PrimaryContact.Phone, Position = req.PrimaryContact.Position, IsPrimary = true });
@@ -86,6 +86,7 @@ public class CustomerServiceImpl : ICustomerService
         var duplicate = await CheckDuplicateAsync(new DuplicateCheckRequest(req.CompanyName, primary?.Email, primary?.Phone, id), ct);
         if (duplicate.HasDuplicate) throw new ArgumentException($"Dubletten erkannt ({string.Join(", ", duplicate.Matches.Select(m => m.MatchType).Distinct())}).");
         c.CompanyName = req.CompanyName; c.Industry = req.Industry; c.Website = req.Website; c.TaxId = req.TaxId; c.VatId = req.VatId; c.Status = req.Status;
+        if (req.EInvoiceBuyerReference != null) c.EInvoiceBuyerReference = string.IsNullOrWhiteSpace(req.EInvoiceBuyerReference) ? null : req.EInvoiceBuyerReference.Trim();
         await _db.SaveChangesAsync(ct); return (await GetByIdAsync(id, ct))!;
     }
 
@@ -224,7 +225,7 @@ public class CustomerServiceImpl : ICustomerService
     {
         var token = Guid.NewGuid();
         var companyName = !string.IsNullOrWhiteSpace(req.CompanyName) ? req.CompanyName : req.Email;
-        var year = DateTime.UtcNow.Year;
+        var year = FiscalYear.Current;
         var number = await _seq.NextNumberAsync("Customer", year, "KD", 5, ct);
         var cust = new Customer { CompanyName = companyName, Status = CustomerStatus.Lead, CustomerNumber = number, OnboardingToken = token };
         cust.Contacts.Add(new Contact { FirstName = "Unbekannt", LastName = "", Email = req.Email, IsPrimary = true });
@@ -1194,7 +1195,7 @@ public class ExpenseServiceImpl : IExpenseService
     {
         await ValidateExpenseRequestAsync(req.ExpenseCategoryId, req.NetAmount, req.VatPercent, ct);
         var count = await _db.Expenses.CountAsync(ct);
-        var exp = new Expense { ExpenseNumber = $"AU-{DateTime.UtcNow.Year}-{(count+1):D4}", Supplier = req.Supplier, SupplierTaxId = req.SupplierTaxId, ExpenseCategoryId = req.ExpenseCategoryId, Description = req.Description, NetAmount = req.NetAmount, VatPercent = req.VatPercent, ExpenseDate = req.ExpenseDate ?? DateTimeOffset.UtcNow, RetentionUntil = DateTimeOffset.UtcNow.AddYears(10), IsRecurring = req.IsRecurring, RecurringInterval = req.RecurringInterval, RecurringNextDate = req.IsRecurring ? (req.RecurringNextDate ?? DateTimeOffset.UtcNow.AddMonths(1)) : null };
+        var exp = new Expense { ExpenseNumber = $"AU-{FiscalYear.Current}-{(count+1):D4}", Supplier = req.Supplier, SupplierTaxId = req.SupplierTaxId, ExpenseCategoryId = req.ExpenseCategoryId, Description = req.Description, NetAmount = req.NetAmount, VatPercent = req.VatPercent, ExpenseDate = req.ExpenseDate ?? DateTimeOffset.UtcNow, RetentionUntil = DateTimeOffset.UtcNow.AddYears(10), IsRecurring = req.IsRecurring, RecurringInterval = req.RecurringInterval, RecurringNextDate = req.IsRecurring ? (req.RecurringNextDate ?? DateTimeOffset.UtcNow.AddMonths(1)) : null };
         exp.Recalculate(); _db.Expenses.Add(exp); await _db.SaveChangesAsync(ct); return (await GetByIdAsync(exp.Id, ct))!;
     }
     public async Task<ExpenseDetailDto> UpdateAsync(Guid id, UpdateExpenseRequest req, CancellationToken ct)
@@ -1874,7 +1875,7 @@ public class JournalServiceImpl : IJournalService
     public async Task<JournalEntryDto> CreateAsync(CreateJournalEntryRequest req, CancellationToken ct)
     {
         var count = await _db.JournalEntries.CountAsync(ct);
-        var entry = new JournalEntry { EntryNumber = $"BU-{DateTime.UtcNow.Year}-{(count+1):D4}", BookingDate = req.BookingDate, Description = req.Description, Reference = req.Reference };
+        var entry = new JournalEntry { EntryNumber = $"BU-{FiscalYear.Current}-{(count+1):D4}", BookingDate = req.BookingDate, Description = req.Description, Reference = req.Reference };
         foreach (var l in req.Lines) entry.Lines.Add(new JournalEntryLine { AccountNumber = l.AccountNumber, AccountName = l.AccountName, IsDebit = l.IsDebit, Amount = l.Amount, Note = l.Note });
         _db.JournalEntries.Add(entry); await _db.SaveChangesAsync(ct);
         return _m.Map<JournalEntryDto>(entry);
@@ -2152,8 +2153,7 @@ public class ExportServiceImpl(AppDbContext db, IPdfService pdf, IFileStorageSer
 {
     public async Task<ExportYearStatsDto> GetYearStatsAsync(int year, CancellationToken ct)
     {
-        var from = new DateTimeOffset(year, 1, 1, 0, 0, 0, TimeSpan.Zero);
-        var to = new DateTimeOffset(year + 1, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var (from, to) = FiscalYear.Range(year);
         var invCount = await db.Invoices.CountAsync(i => i.IsFinalized && i.InvoiceDate >= from && i.InvoiceDate < to, ct);
         var invTotal = await db.Invoices.Where(i => i.IsFinalized && i.InvoiceDate >= from && i.InvoiceDate < to).SumAsync(i => (decimal?)i.GrossTotal, ct) ?? 0;
         var expCount = await db.Expenses.CountAsync(e => e.ExpenseDate >= from && e.ExpenseDate < to, ct);
@@ -2164,8 +2164,7 @@ public class ExportServiceImpl(AppDbContext db, IPdfService pdf, IFileStorageSer
 
     public async Task<byte[]> ExportYearZipAsync(int year, bool includeInvoices, bool includeExpenses, CancellationToken ct)
     {
-        var from = new DateTimeOffset(year, 1, 1, 0, 0, 0, TimeSpan.Zero);
-        var to = new DateTimeOffset(year + 1, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var (from, to) = FiscalYear.Range(year);
         var co = await db.CompanySettings.FirstOrDefaultAsync(ct) ?? new CompanySettings();
         var summary = new StringBuilder("Typ;Nummer;Datum;Partner;Netto (EUR);MwSt (EUR);Brutto (EUR);Status\n");
 

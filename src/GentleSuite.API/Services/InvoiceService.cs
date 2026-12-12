@@ -5,11 +5,9 @@ using GentleSuite.Domain.Entities;
 using GentleSuite.Domain.Enums;
 using GentleSuite.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
-using s2industries.ZUGFeRD;
 using System.Security.Cryptography;
 using System.Text;
 using DomainInvoiceType = GentleSuite.Domain.Enums.InvoiceType;
-using ZUGFeRDProfile = s2industries.ZUGFeRD.Profile;
 
 namespace GentleSuite.Infrastructure.Services;
 
@@ -480,7 +478,7 @@ public class InvoiceServiceImpl : IInvoiceService
 
     public async Task<InvoiceDetailDto> CreateCancellationAsync(Guid id, CreateCancellationRequest req, CancellationToken ct)
     {
-        var orig = await _db.Invoices.Include(i => i.Customer).ThenInclude(c => c.Contacts).Include(i => i.Lines).FirstOrDefaultAsync(i => i.Id == id, ct) ?? throw new KeyNotFoundException();
+        var orig = await _db.Invoices.Include(i => i.Customer).ThenInclude(c => c.Contacts).Include(i => i.Customer).ThenInclude(c => c.Locations).Include(i => i.Lines).FirstOrDefaultAsync(i => i.Id == id, ct) ?? throw new KeyNotFoundException();
 
         if (orig.Type == DomainInvoiceType.Cancellation)
             throw new InvalidOperationException("Eine Stornorechnung kann nicht selbst storniert werden.");
@@ -538,7 +536,7 @@ public class InvoiceServiceImpl : IInvoiceService
                         ["StornoAmount"] = orig.GrossTotal.ToString("N2") + " EUR",
                     },
                     orig.CustomerId,
-                    attachments: new[] { new EmailAttachment($"Storno_{storno.InvoiceNumber}.pdf", pdfBytes, "application/pdf") },
+                    attachments: InvoiceAttachments(storno, co, pdfBytes, $"Storno_{storno.InvoiceNumber}.pdf"),
                     ct: ct);
             }
         }
@@ -549,7 +547,7 @@ public class InvoiceServiceImpl : IInvoiceService
 
     public async Task<byte[]> GeneratePdfAsync(Guid id, CancellationToken ct)
     {
-        var inv = await _db.Invoices.Include(i => i.Customer).ThenInclude(c => c.Contacts).Include(i => i.Customer).ThenInclude(c => c.Locations).Include(i => i.Lines).FirstOrDefaultAsync(i => i.Id == id, ct) ?? throw new KeyNotFoundException();
+        var inv = await _db.Invoices.Include(i => i.Customer).ThenInclude(c => c.Contacts).Include(i => i.Customer).ThenInclude(c => c.Locations).Include(i => i.Lines).Include(i => i.CancellationOfInvoice).FirstOrDefaultAsync(i => i.Id == id, ct) ?? throw new KeyNotFoundException();
         var co = await _db.CompanySettings.FirstOrDefaultAsync(ct) ?? new CompanySettings { CompanyName = "Gentle Group" };
         return await _pdf.GenerateInvoicePdfAsync(inv, co, ct);
     }
@@ -558,101 +556,26 @@ public class InvoiceServiceImpl : IInvoiceService
     {
         var inv = await _db.Invoices
             .Include(i => i.Customer).ThenInclude(c => c.Locations)
+            .Include(i => i.Customer).ThenInclude(c => c.Contacts)
             .Include(i => i.Lines)
+            .Include(i => i.CancellationOfInvoice)
             .FirstOrDefaultAsync(i => i.Id == id, ct) ?? throw new KeyNotFoundException();
+        if (!inv.IsFinalized) throw new InvalidOperationException("Eine XRechnung gibt es erst für finalisierte Rechnungen.");
         var co = await _db.CompanySettings.FirstOrDefaultAsync(ct) ?? new CompanySettings { CompanyName = "Gentle Group" };
-
-        var desc = InvoiceDescriptor.CreateInvoice(inv.InvoiceNumber, inv.InvoiceDate.UtcDateTime, CurrencyCodes.EUR);
-
-        // Seller
-        desc.SetSeller(
-            id: "",
-            name: co.LegalName ?? co.CompanyName,
-            postcode: co.ZipCode ?? "",
-            city: co.City ?? "",
-            street: co.Street ?? "",
-            country: CountryCodes.DE);
-        if (!string.IsNullOrEmpty(co.VatId))
-            desc.AddSellerTaxRegistration(co.VatId, TaxRegistrationSchemeID.VA);
-        if (!string.IsNullOrEmpty(co.TaxId))
-            desc.AddSellerTaxRegistration(co.TaxId, TaxRegistrationSchemeID.FC);
-
-        // Buyer
-        var loc = inv.Customer.Locations.FirstOrDefault(l => l.IsPrimary) ?? inv.Customer.Locations.FirstOrDefault();
-        desc.SetBuyer(
-            name: inv.Customer.CompanyName,
-            postcode: loc?.ZipCode ?? "",
-            city: loc?.City ?? "",
-            street: loc?.Street ?? "",
-            country: CountryCodes.DE,
-            id: inv.Customer.CustomerNumber);
-
-        // Payment terms
-
-        // Bank account
-        if (!string.IsNullOrEmpty(co.Iban))
-        {
-            desc.SetPaymentMeans(PaymentMeansTypeCodes.SEPACreditTransfer);
-            desc.AddCreditorFinancialAccount(co.Iban, co.Bic, bankName: co.BankName);
-        }
-
-        // Determine VAT category based on TaxMode
-        var vatCategory = inv.TaxMode switch
-        {
-            TaxMode.SmallBusiness => TaxCategoryCodes.E,   // Exempt (§19 UStG)
-            TaxMode.ReverseCharge => TaxCategoryCodes.AE,  // Reverse charge
-            _ => TaxCategoryCodes.S                          // Standard
-        };
-
-        // VAT summary per rate
-        var vatGroups = inv.Lines.GroupBy(l => l.VatPercent);
-        foreach (var grp in vatGroups)
-        {
-            var basisAmount = grp.Sum(l => l.NetTotal);
-            var taxAmount = grp.Sum(l => l.VatAmount);
-            desc.AddApplicableTradeTax(
-                basisAmount: basisAmount,
-                percent: grp.Key,
-                taxAmount: taxAmount,
-                typeCode: TaxTypes.VAT,
-                categoryCode: vatCategory);
-        }
-
-
-        // Line items
-        foreach (var line in inv.Lines)
-        {
-            desc.AddTradeLineItem(
-                name: line.Title,
-                description: line.Description,
-                netUnitPrice: line.UnitPrice,
-                billedQuantity: line.Quantity,
-                unitCode: MapUnit(line.Unit),
-                taxPercent: line.VatPercent,
-                taxType: TaxTypes.VAT,
-                categoryCode: vatCategory);
-        }
-
-        // Totals
-        desc.SetTotals(
-            lineTotalAmount: inv.NetTotal,
-            taxBasisAmount: inv.NetTotal,
-            taxTotalAmount: inv.VatAmount,
-            grandTotalAmount: inv.GrossTotal,
-            duePayableAmount: inv.GrossTotal);
-
-        using var ms = new MemoryStream();
-        desc.Save(ms, ZUGFeRDVersion.Version20, ZUGFeRDProfile.XRechnung);
-        return ms.ToArray();
+        return EInvoice.ToXml(inv, co, EInvoice.Format.XRechnung);
     }
 
-    private static QuantityCodes MapUnit(string? unit) => unit?.ToUpperInvariant() switch
+    /// <summary>Rechnungs-PDF (ZUGFeRD) und – bei Kunden mit Käuferreferenz/Leitweg-ID – zusätzlich die XRechnung-XML.</summary>
+    internal static EmailAttachment[] InvoiceAttachments(Invoice inv, CompanySettings co, byte[] pdfBytes, string pdfFileName)
     {
-        "H" or "STD" or "HUR" => QuantityCodes.HUR,
-        "DAY" or "TAG" or "D" => QuantityCodes.DAY,
-        "MON" or "MONAT" => QuantityCodes.MON,
-        _ => QuantityCodes.H87  // Stück / piece
-    };
+        var list = new List<EmailAttachment> { new(pdfFileName, pdfBytes, "application/pdf") };
+        if (inv.IsFinalized && !string.IsNullOrWhiteSpace(inv.Customer?.EInvoiceBuyerReference))
+        {
+            try { list.Add(new EmailAttachment($"XRechnung_{inv.InvoiceNumber}.xml", EInvoice.ToXml(inv, co, EInvoice.Format.XRechnung), "application/xml")); }
+            catch (Exception ex) { Serilog.Log.Error(ex, "XRechnung für {InvoiceNumber} konnte nicht erzeugt werden", inv.InvoiceNumber); }
+        }
+        return list.ToArray();
+    }
 
     public async Task SendAsync(Guid id, CancellationToken ct)
     {
@@ -660,6 +583,7 @@ public class InvoiceServiceImpl : IInvoiceService
             .Include(i => i.Customer).ThenInclude(c => c.Contacts)
             .Include(i => i.Customer).ThenInclude(c => c.Locations)
             .Include(i => i.Lines)
+            .Include(i => i.CancellationOfInvoice)
             .FirstOrDefaultAsync(i => i.Id == id, ct) ?? throw new KeyNotFoundException();
 
         var contact = inv.Customer.Contacts.FirstOrDefault(c => c.IsPrimary)
@@ -688,10 +612,7 @@ public class InvoiceServiceImpl : IInvoiceService
                 ["DueDate"] = inv.DueDate.ToString("dd.MM.yyyy"),
             },
             inv.CustomerId,
-            attachments: new[]
-            {
-            new EmailAttachment($"Rechnung_{inv.InvoiceNumber}.pdf", pdfBytes, "application/pdf")
-            },
+            attachments: InvoiceAttachments(inv, co, pdfBytes, $"Rechnung_{inv.InvoiceNumber}.pdf"),
             ct: ct);
 
         await _activity.LogAsync(inv.CustomerId, "Invoice", inv.Id, "Sent",
