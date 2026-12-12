@@ -47,13 +47,12 @@ public class VatServiceImpl : IVatService
         // Subtract cancellations
         foreach (var inv in cancellations)
         {
-            // Stornozeilen sind bereits mit umgekehrtem Vorzeichen gespeichert (UnitPrice = -Original) → einfach addieren.
-            // Früher wurden sie nochmals abgezogen (doppelt negiert) und erhöhten so die Umsatzsteuer. Nur falls ein
-            // älteres Storno positiv gespeichert wäre (Brutto > 0), wird es umgedreht.
-            var factor = inv.GrossTotal > 0 ? -1m : 1m;
+            // Stornozeilen tragen bereits das umgekehrte Vorzeichen des stornierten Belegs (UnitPrice = -Original) → so
+            // wie gespeichert addieren. Früher wurden sie nochmals abgezogen (doppelt negiert). Ein positives Storno ist
+            // das Storno eines Stornos und hebt dieses wieder auf.
             foreach (var line in inv.Lines)
             {
-                var net = factor * line.NetTotal; var vat = factor * line.VatAmount;
+                var net = line.NetTotal; var vat = line.VatAmount;
                 if (line.VatPercent == 19) { outputVat19 += vat; netBase19 += net; }
                 else if (line.VatPercent == 7) { outputVat7 += vat; netBase7 += net; }
                 invoiceLines.Add(new VatReportLineDto(inv.InvoiceNumber, inv.InvoiceDate, $"[Storno] {line.Title}", net, vat, line.VatPercent));
@@ -133,12 +132,10 @@ public class VatServiceImpl : IVatService
             {
                 // DATEV erwartet positive Beträge; ein Storno ist die Gegenbuchung der Rechnung (umgekehrtes Soll/Haben-Kz).
                 // Stornozeilen sind negativ gespeichert — vorher ergab sign * negativ eine positive Buchung wie eine Rechnung.
-                // Ältere Stornos mit positiv gespeicherten Zeilen werden ebenfalls als Gegenbuchung behandelt.
-                var legacyPositiveStorno = inv.Type == InvoiceType.Cancellation && inv.GrossTotal > 0;
                 foreach (var line in inv.Lines)
                 {
                     var account = line.VatPercent == 19 ? "8400" : line.VatPercent == 7 ? "8300" : "8100";
-                    var effective = legacyPositiveStorno ? -line.GrossTotal : line.GrossTotal;
+                    var effective = line.GrossTotal; // Vorzeichen wie gespeichert: negativ = Gegenbuchung (Storno, Rabatt)
                     var amount = Math.Abs(effective).ToString("F2").Replace(".", ",");
                     var flag = effective < 0 ? "H" : "S";
                     var date = BerlinTime.LocalDate(inv.InvoiceDate).ToString("ddMM");
