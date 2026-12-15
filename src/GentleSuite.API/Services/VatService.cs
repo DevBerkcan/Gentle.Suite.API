@@ -122,7 +122,7 @@ public class VatServiceImpl : IVatService
                 .Where(i => i.IsFinalized && i.InvoiceDate >= from && i.InvoiceDate < to)
                 .OrderBy(i => i.InvoiceDate).ThenBy(i => i.InvoiceNumber)
                 .ToListAsync(ct);
-            bookings.AddRange(invoices.SelectMany(DatevExport.InvoiceBookings));
+            bookings.AddRange(invoices.SelectMany(i => DatevExport.InvoiceBookings(i, mode)));
         }
 
         if (req.IncludeExpenses)
