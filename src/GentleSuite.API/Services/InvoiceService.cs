@@ -114,8 +114,11 @@ public class InvoiceServiceImpl : IInvoiceService
             RetentionUntil = DateTimeOffset.UtcNow.AddYears(Invoice.RetentionYears)
         };
         if (req.Lines != null)
-            foreach (var l in req.Lines)
-                inv.Lines.Add(new InvoiceLine { Title = l.Title, Description = l.Description, Unit = l.Unit, Quantity = l.Quantity, UnitPrice = l.UnitPrice, VatPercent = EffectiveVatPercent(taxMode, l.VatPercent), SortOrder = l.SortOrder });
+            foreach (var (l, i) in req.Lines.Select((l, i) => (l, i)))
+            {
+                ValidateDiscount(l.DiscountPercent, i);
+                inv.Lines.Add(new InvoiceLine { Title = l.Title, Description = l.Description, Unit = l.Unit, Quantity = l.Quantity, UnitPrice = l.UnitPrice, VatPercent = EffectiveVatPercent(taxMode, l.VatPercent), DiscountPercent = l.DiscountPercent, SortOrder = l.SortOrder });
+            }
         inv.RecalculateTotals();
         _db.Invoices.Add(inv);
         await _db.SaveChangesAsync(ct);
@@ -384,14 +387,18 @@ public class InvoiceServiceImpl : IInvoiceService
         {
             foreach (var line in targetLines.Skip(existingLines.Count))
             {
-                inv.Lines.Add(new InvoiceLine
+                // Explizit als neu registrieren: die Id wird schon im Konstruktor vergeben, sonst hält EF
+                // die Position für vorhanden und schickt ein UPDATE (0 Zeilen → Concurrency-Fehler).
+                _db.InvoiceLines.Add(new InvoiceLine
                 {
+                    InvoiceId = inv.Id,
                     Title = line.Title,
                     Description = line.Description,
                     Unit = line.Unit,
                     Quantity = line.Quantity,
                     UnitPrice = line.UnitPrice,
                     VatPercent = EffectiveVatPercent(taxMode, line.VatPercent),
+                    DiscountPercent = line.DiscountPercent,
                     SortOrder = inv.Lines.Count
                 });
             }
@@ -401,6 +408,11 @@ public class InvoiceServiceImpl : IInvoiceService
         await _db.SaveChangesAsync(ct);
         await _activity.LogAsync(inv.CustomerId, "Invoice", inv.Id, "Updated", $"Rechnung {inv.InvoiceNumber} aktualisiert", ct: ct);
         return (await GetByIdAsync(inv.Id, ct))!;
+    }
+
+    private static void ValidateDiscount(decimal discountPercent, int index)
+    {
+        if (discountPercent < 0 || discountPercent > 100) throw new ArgumentException($"Position {index + 1}: Rabatt muss zwischen 0 und 100 % liegen.");
     }
 
     private static void ValidateUpdateRequest(UpdateInvoiceRequest req)
@@ -415,6 +427,7 @@ public class InvoiceServiceImpl : IInvoiceService
             if (line.Quantity <= 0) throw new ArgumentException($"Position {i + 1}: Menge muss groesser als 0 sein.");
             if (line.UnitPrice < 0) throw new ArgumentException($"Position {i + 1}: Preis darf nicht negativ sein.");
             if (line.VatPercent < 0 || line.VatPercent > 100) throw new ArgumentException($"Position {i + 1}: MwSt muss zwischen 0 und 100 liegen.");
+            ValidateDiscount(line.DiscountPercent, i);
         }
     }
 
@@ -510,7 +523,7 @@ public class InvoiceServiceImpl : IInvoiceService
             FinalizedAt = DateTimeOffset.UtcNow,
             RetentionUntil = DateTimeOffset.UtcNow.AddYears(Invoice.RetentionYears)
         };
-        foreach (var l in orig.Lines) storno.Lines.Add(new InvoiceLine { Title = l.Title, Description = $"Storno: {l.Description}", Quantity = l.Quantity, UnitPrice = -l.UnitPrice, VatPercent = l.VatPercent, SortOrder = l.SortOrder });
+        foreach (var l in orig.Lines) storno.Lines.Add(new InvoiceLine { Title = l.Title, Description = $"Storno: {l.Description}", Unit = l.Unit, Quantity = l.Quantity, UnitPrice = -l.UnitPrice, VatPercent = l.VatPercent, DiscountPercent = l.DiscountPercent, SortOrder = l.SortOrder });
         storno.RecalculateTotals();
         // Ein Storno hebt das Original exakt auf — auch bei älteren Rechnungen, deren Summen noch ohne Cent-Rundung
         // je Position berechnet wurden (dort könnte die Neuberechnung um 1 Cent abweichen).

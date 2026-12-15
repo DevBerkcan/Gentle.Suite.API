@@ -554,11 +554,13 @@ public class PdfService : IPdfService
                                 cc.Item().Text(l.Title).Bold().FontSize(9).FontColor(Brand.Navy);
                                 if (!string.IsNullOrEmpty(l.Description))
                                     cc.Item().Text(l.Description).FontSize(8).FontColor(Brand.Muted);
+                                if (l.DiscountPercent != 0)
+                                    cc.Item().Text($"abzgl. {l.DiscountPercent:0.##} % Rabatt ({Invoice.Cent(l.GrossLineAmount - l.NetTotal):N2} €)").FontSize(8).FontColor("#B54708");
                             });
                             table.Cell().Element(Brand.BodyCell).AlignRight().Text(l.Quantity.ToString("N2")).FontSize(9);
                             table.Cell().Element(Brand.BodyCell).Text(l.Unit ?? "Stk.").FontSize(9);
                             table.Cell().Element(Brand.BodyCell).AlignRight().Text($"{l.UnitPrice:N2} €").FontSize(9);
-                            table.Cell().Element(Brand.BodyCell).AlignRight().Text($"{l.NetTotal:N2} €").FontSize(9);
+                            table.Cell().Element(Brand.BodyCell).AlignRight().Text($"{Invoice.Cent(l.NetTotal):N2} €").FontSize(9);
                         }
                     }
                     else
@@ -594,12 +596,14 @@ public class PdfService : IPdfService
                                 cc.Item().Text(l.Title).Bold().FontSize(9).FontColor(Brand.Navy);
                                 if (!string.IsNullOrEmpty(l.Description))
                                     cc.Item().Text(l.Description).FontSize(8).FontColor(Brand.Muted);
+                                if (l.DiscountPercent != 0)
+                                    cc.Item().Text($"abzgl. {l.DiscountPercent:0.##} % Rabatt ({Invoice.Cent(l.GrossLineAmount - l.NetTotal):N2} €)").FontSize(8).FontColor("#B54708");
                             });
                             table.Cell().Element(Brand.BodyCell).AlignRight().Text(l.Quantity.ToString("N2")).FontSize(9);
                             table.Cell().Element(Brand.BodyCell).Text(l.Unit ?? "Stk.").FontSize(9);
                             table.Cell().Element(Brand.BodyCell).AlignRight().Text($"{l.UnitPrice:N2} €").FontSize(9);
                             table.Cell().Element(Brand.BodyCell).AlignRight().Text($"{l.VatPercent}%").FontSize(9);
-                            table.Cell().Element(Brand.BodyCell).AlignRight().Text($"{l.NetTotal:N2} €").FontSize(9);
+                            table.Cell().Element(Brand.BodyCell).AlignRight().Text($"{Invoice.Cent(l.NetTotal):N2} €").FontSize(9);
                         }
                     }
                 });

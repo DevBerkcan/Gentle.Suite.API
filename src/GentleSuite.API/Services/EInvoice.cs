@@ -124,11 +124,11 @@ public static class EInvoice
         {
             var pct = category == TaxCategoryCodes.S ? line.VatPercent : 0m;
             var cat = category == TaxCategoryCodes.S && pct == 0m ? TaxCategoryCodes.Z : category;
-            var net = Math.Round(line.Quantity * line.UnitPrice, 2, MidpointRounding.AwayFromZero);
+            var net = Invoice.Cent(line.NetTotal);
             var negativePrice = line.UnitPrice < 0;
             var qty = negativePrice ? -line.Quantity : line.Quantity;
             var price = Math.Abs(line.UnitPrice);
-            desc.AddTradeLineItem(
+            var item = desc.AddTradeLineItem(
                 lineID: (++lineNo).ToString(),
                 name: string.IsNullOrWhiteSpace(line.Title) ? "Leistung" : line.Title,
                 netUnitPrice: price,
@@ -139,6 +139,12 @@ public static class EInvoice
                 taxType: TaxTypes.VAT,
                 categoryCode: cat,
                 taxPercent: pct);
+            if (line.DiscountPercent != 0)
+            {
+                // BG-27 Positionsnachlass: BT-131 = Menge × Preis − Nachlass
+                var basis = Invoice.Cent(line.GrossLineAmount);
+                item.AddSpecifiedTradeAllowance(CurrencyCodes.EUR, basis, basis - net, line.DiscountPercent, "Rabatt", AllowanceReasonCodes.Discount);
+            }
             lineTotal += net;
             groups[(cat, pct)] = groups.GetValueOrDefault((cat, pct)) + net;
         }
