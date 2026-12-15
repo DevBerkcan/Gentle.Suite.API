@@ -512,6 +512,9 @@ public class InvoiceServiceImpl : IInvoiceService
         };
         foreach (var l in orig.Lines) storno.Lines.Add(new InvoiceLine { Title = l.Title, Description = $"Storno: {l.Description}", Quantity = l.Quantity, UnitPrice = -l.UnitPrice, VatPercent = l.VatPercent, SortOrder = l.SortOrder });
         storno.RecalculateTotals();
+        // Ein Storno hebt das Original exakt auf — auch bei älteren Rechnungen, deren Summen noch ohne Cent-Rundung
+        // je Position berechnet wurden (dort könnte die Neuberechnung um 1 Cent abweichen).
+        storno.NetTotal = -orig.NetTotal; storno.VatAmount = -orig.VatAmount; storno.GrossTotal = -orig.GrossTotal;
         _db.Invoices.Add(storno);
         await _db.SaveChangesAsync(ct);
 
