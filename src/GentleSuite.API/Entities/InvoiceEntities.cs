@@ -79,9 +79,11 @@ public class Invoice : GobdEntity
     public List<InvoiceLine> Lines { get; set; } = new();
     public List<InvoicePayment> Payments { get; set; } = new();
 
+    /// <summary>Summen auf volle Cent: Positionen netto gerundet, Umsatzsteuer je Steuersatz aus der gerundeten
+    /// Netto-Summe (wie in der E-Rechnung, EN 16931 BR-CO-14) — PDF, Datenbank und XML zeigen denselben Betrag.</summary>
     public void RecalculateTotals()
     {
-        NetTotal = Lines.Sum(l => l.NetTotal);
+        NetTotal = Lines.Sum(l => Cent(l.NetTotal));
         if (TaxMode == TaxMode.SmallBusiness || TaxMode == TaxMode.ReverseCharge)
         {
             VatAmount = 0;
@@ -89,10 +91,19 @@ public class Invoice : GobdEntity
         }
         else
         {
-            VatAmount = Lines.Sum(l => l.VatAmount);
+            VatAmount = VatByRate(Lines).Sum(g => g.Vat);
             GrossTotal = NetTotal + VatAmount;
         }
     }
+
+    public static decimal Cent(decimal amount) => Math.Round(amount, 2, MidpointRounding.AwayFromZero);
+
+    /// <summary>Steueraufschlüsselung je Satz: Netto = Summe der auf Cent gerundeten Positionen, Steuer = gerundet daraus.</summary>
+    public static List<(decimal Pct, decimal Net, decimal Vat)> VatByRate(IEnumerable<InvoiceLine> lines) => lines
+        .GroupBy(l => l.VatPercent)
+        .Select(g => { var net = g.Sum(l => Cent(l.NetTotal)); return ((decimal)g.Key, net, Cent(net * g.Key / 100m)); })
+        .OrderByDescending(g => g.Item1)
+        .ToList();
 }
 
 public class InvoiceLine : BaseEntity

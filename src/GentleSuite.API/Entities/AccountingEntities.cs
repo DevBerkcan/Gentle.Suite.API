@@ -24,10 +24,13 @@ public class Expense : GobdEntity
     public RecurringInterval? RecurringInterval { get; set; }
     public DateTimeOffset? RecurringNextDate { get; set; }
     public Guid? RecurringParentId { get; set; }
+    // Eingegangene E-Rechnung: Rechnungsnummer des Lieferanten (Dublettenprüfung) und erkanntes Format, z. B. "XRechnung 3.0 (CII)".
+    public string? SupplierInvoiceNumber { get; set; }
+    public string? EInvoiceFormat { get; set; }
 
     public void Recalculate()
     {
-        VatAmount = NetAmount * (VatPercent / 100m);
+        VatAmount = Math.Round(NetAmount * (VatPercent / 100m), 2, MidpointRounding.AwayFromZero);
         GrossAmount = NetAmount + VatAmount;
     }
 }

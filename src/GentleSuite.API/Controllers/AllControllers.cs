@@ -353,6 +353,14 @@ public class ExpensesController(IExpenseService svc) : ControllerBase
     [HttpPut("categories/{id}")] public async Task<ActionResult<ExpenseCategoryDto>> UpdateCategory(Guid id, UpdateExpenseCategoryRequest req) => Ok(await svc.UpdateCategoryAsync(id, req));
     [HttpDelete("categories/{id}")] public async Task<IActionResult> DeleteCategory(Guid id) { await svc.DeleteCategoryAsync(id); return NoContent(); }
     [HttpPost("{id}/receipt")] public async Task<IActionResult> UploadReceipt(Guid id, IFormFile file) { await svc.UploadReceiptAsync(id, file.OpenReadStream(), file.FileName, file.ContentType); return NoContent(); }
+    [HttpPost("import-einvoice"), RequestSizeLimit(25_000_000)]
+    public async Task<ActionResult<EInvoiceImportResultDto>> ImportEInvoice(IFormFile file, [FromQuery] bool force = false)
+    {
+        if (file == null || file.Length == 0) return BadRequest(new { error = "Keine Datei." });
+        using var ms = new MemoryStream(); await file.CopyToAsync(ms);
+        return Ok(await svc.ImportEInvoiceAsync(ms.ToArray(), file.FileName, file.ContentType, force));
+    }
+    [HttpGet("{id}/einvoice")] public async Task<IActionResult> EInvoiceView(Guid id) { var v = await svc.GetEInvoiceViewAsync(id); return v == null ? NotFound() : Ok(v); }
     [HttpGet("{id}/receipt")] public async Task<IActionResult> DownloadReceipt(Guid id) { var r = await svc.DownloadReceiptAsync(id); return r == null ? NotFound() : File(r.Value.Stream, r.Value.ContentType, r.Value.FileName); }
 }
 
@@ -544,6 +552,9 @@ public class DashboardController(IDashboardService svc) : ControllerBase
     public async Task<ActionResult<DashboardOverviewDto>> Overview(CancellationToken ct) => Ok(await svc.GetOverviewAsync(ct));
     [HttpGet("kpis")] public async Task<ActionResult<DashboardKpis>> Kpis() => Ok(await svc.GetKpisAsync());
     [HttpGet("finance")] public async Task<ActionResult<FinanceDashboardDto>> Finance() => Ok(await svc.GetFinanceDashboardAsync());
+    [HttpGet("small-business"), ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<GentleSuite.Infrastructure.Services.SmallBusinessLimitDto>> SmallBusiness([FromServices] AppDbContext db, CancellationToken ct)
+        => Ok(await GentleSuite.Infrastructure.Services.SmallBusinessLimit.ComputeAsync(db, ct));
 }
 
 [ApiController, Route("api/[controller]"), Authorize]
