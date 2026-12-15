@@ -84,6 +84,19 @@ public class PaymentMonitoringService : IPaymentMonitoringService
                 issues.Add(new("warning", "authorization-missing", $"Abrechnung nicht freigegeben: {title}", "Mandat ist gültig, aber die Abrechnung wurde nie freigegeben (\"Rechnung jetzt senden\" bzw. Rechnung zum Angebot erstellen).", s.Customer.CompanyName, s.Id, null, s.CreatedAt));
         }
 
+        var limit = await SmallBusinessLimit.ComputeAsync(_db, ct);
+        if (limit.Applies && limit.Level is "warning" or "critical" && limit.Title != null)
+            issues.Add(new(limit.Level, "small-business-limit", limit.Title, limit.Message, null, null, null, now));
+
+        var embedErrors = await _db.JobRunLogs.AsNoTracking().Where(j => j.JobName == "einvoice-embed" && !j.Succeeded && j.StartedAt > now.AddDays(-7)).ToListAsync(ct);
+        if (embedErrors.Count > 0)
+        {
+            var numbers = string.Join(", ", embedErrors.Select(e => e.Reference).Where(r => r != null).Distinct().Take(8));
+            issues.Add(new("warning", "einvoice-embed-failed", $"E-Rechnung bei {embedErrors.Select(e => e.Reference).Distinct().Count()} Rechnung(en) nicht eingebettet",
+                $"Für diese Rechnungen wurde die PDF ohne eingebettete E-Rechnung erzeugt (in 7 Tagen): {numbers}. PDF erneut erzeugen bzw. neu senden, sobald behoben. Letzter Fehler: {Truncate(embedErrors.OrderByDescending(e => e.StartedAt).First().Error)}",
+                null, null, null, embedErrors.Min(e => e.StartedAt)));
+        }
+
         var webhookErrors = await _db.JobRunLogs.AsNoTracking().Where(j => j.JobName == "mollie-webhook" && !j.Succeeded && j.StartedAt > now.AddHours(-24)).ToListAsync(ct);
         if (webhookErrors.Count > 0)
             issues.Add(new("warning", "webhook-errors", $"{webhookErrors.Count} Mollie-Webhook-Fehler in 24 h", Truncate(webhookErrors.OrderByDescending(e => e.StartedAt).First().Error), null, null, null, webhookErrors.Min(e => e.StartedAt)));

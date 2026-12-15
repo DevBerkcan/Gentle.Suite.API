@@ -113,6 +113,8 @@ public interface IExpenseService
     Task DeleteCategoryAsync(Guid id, CancellationToken ct = default);
     Task UploadReceiptAsync(Guid id, Stream stream, string fileName, string contentType, CancellationToken ct = default);
     Task<(Stream Stream, string ContentType, string FileName)?> DownloadReceiptAsync(Guid id, CancellationToken ct = default);
+    Task<EInvoiceImportResultDto> ImportEInvoiceAsync(byte[] file, string fileName, string? contentType, bool force, CancellationToken ct = default);
+    Task<GentleSuite.Infrastructure.Services.EInvoiceViewDto?> GetEInvoiceViewAsync(Guid id, CancellationToken ct = default);
 }
 
 public interface IJournalService

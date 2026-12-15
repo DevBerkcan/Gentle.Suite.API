@@ -14,8 +14,9 @@ public static class ZugferdPdf
 {
     public const string AttachmentName = "factur-x.xml";
 
-    public static byte[] Generate(Document document, Invoice inv, CompanySettings co)
+    public static byte[] Generate(Document document, Invoice inv, CompanySettings co, out string? error)
     {
+        error = null;
         if (!inv.IsFinalized) return document.GeneratePdf();
 
         var dir = Path.Combine(Path.GetTempPath(), "gentlesuite-zugferd", Guid.NewGuid().ToString("N"));
@@ -50,6 +51,7 @@ public static class ZugferdPdf
         catch (Exception ex)
         {
             Serilog.Log.Error(ex, "ZUGFeRD-Einbettung für Rechnung {InvoiceNumber} fehlgeschlagen – normale PDF wird verwendet", inv.InvoiceNumber);
+            error = $"{ex.GetType().Name}: {ex.Message}";
             return document.GeneratePdf();
         }
         finally

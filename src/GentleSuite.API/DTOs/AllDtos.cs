@@ -229,7 +229,7 @@ public record RecordPaymentRequest(decimal Amount, DateTimeOffset? PaymentDate, 
 public record CreateCancellationRequest(string? Reason);
 
 // === Expense ===
-public record ExpenseListDto(Guid Id, string? ExpenseNumber, string? Supplier, string? CategoryName, decimal GrossAmount, int VatPercent, DateTimeOffset ExpenseDate, ExpenseStatus Status, bool IsRecurring = false);
+public record ExpenseListDto(Guid Id, string? ExpenseNumber, string? Supplier, string? CategoryName, decimal GrossAmount, int VatPercent, DateTimeOffset ExpenseDate, ExpenseStatus Status, bool IsRecurring = false, string? EInvoiceFormat = null);
 public class ExpenseDetailDto
 {
     public Guid Id { get; set; }
@@ -250,8 +250,11 @@ public class ExpenseDetailDto
     public bool IsRecurring { get; set; }
     public RecurringInterval? RecurringInterval { get; set; }
     public DateTimeOffset? RecurringNextDate { get; set; }
+    public string? SupplierInvoiceNumber { get; set; }
+    public string? EInvoiceFormat { get; set; }
 }
 public record CreateExpenseRequest(string? Supplier, string? SupplierTaxId, Guid? ExpenseCategoryId, string? Description, decimal NetAmount, int VatPercent = 19, DateTimeOffset? ExpenseDate = null, string? AccountNumber = null, bool IsRecurring = false, RecurringInterval? RecurringInterval = null, DateTimeOffset? RecurringNextDate = null);
+public record EInvoiceImportResultDto(List<ExpenseDetailDto> Expenses, GentleSuite.Infrastructure.Services.EInvoiceViewDto View, string? Warning);
 public record ExpenseCategoryDto(Guid Id, string Name, string? AccountNumber, int SortOrder);
 
 // === Journal ===

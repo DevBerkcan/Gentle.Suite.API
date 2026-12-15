@@ -1213,6 +1213,85 @@ public class ExpenseServiceImpl : IExpenseService
     public async Task<ExpenseCategoryDto> CreateCategoryAsync(CreateExpenseCategoryRequest req, CancellationToken ct) { var c = new ExpenseCategory { Name = req.Name, AccountNumber = req.AccountNumber, SortOrder = req.SortOrder }; _db.ExpenseCategories.Add(c); await _db.SaveChangesAsync(ct); return _m.Map<ExpenseCategoryDto>(c); }
     public async Task<ExpenseCategoryDto> UpdateCategoryAsync(Guid id, UpdateExpenseCategoryRequest req, CancellationToken ct) { var c = await _db.ExpenseCategories.FindAsync(new object[] { id }, ct) ?? throw new KeyNotFoundException(); c.Name = req.Name; c.AccountNumber = req.AccountNumber; c.SortOrder = req.SortOrder; await _db.SaveChangesAsync(ct); return _m.Map<ExpenseCategoryDto>(c); }
     public async Task DeleteCategoryAsync(Guid id, CancellationToken ct) { var c = await _db.ExpenseCategories.FindAsync(new object[] { id }, ct) ?? throw new KeyNotFoundException(); _db.ExpenseCategories.Remove(c); await _db.SaveChangesAsync(ct); }
+    /// <summary>Eingangs-E-Rechnung (XML oder PDF mit eingebetteter XML) → Ausgaben-Entwurf je Steuersatz, Original als Beleg.</summary>
+    public async Task<EInvoiceImportResultDto> ImportEInvoiceAsync(byte[] file, string fileName, string? contentType, bool force, CancellationToken ct)
+    {
+        var xml = EInvoiceImport.ExtractXml(file)
+            ?? throw new ArgumentException("In der Datei wurde keine E-Rechnung gefunden. Unterstützt: XRechnung/ZUGFeRD/Factur-X als XML oder als PDF mit eingebetteter XML.");
+        EInvoiceViewDto view;
+        try { view = EInvoiceImport.Parse(xml); }
+        catch (Exception ex) { throw new ArgumentException($"Die E-Rechnung konnte nicht gelesen werden ({ex.Message})."); }
+
+        if (view.TypeCode is "381")
+            throw new ArgumentException($"Das ist eine Gutschrift ({view.InvoiceNumber}). Gutschriften bitte manuell erfassen; die Datei kann als Beleg angehängt werden.");
+        var co = await _db.CompanySettings.AsNoTracking().FirstOrDefaultAsync(ct);
+        static string Norm(string? s) => new string((s ?? "").Where(char.IsLetterOrDigit).ToArray()).ToUpperInvariant();
+        if (co != null && ((Norm(co.VatId) is { Length: > 0 } v && v == Norm(view.Seller.VatId)) || (Norm(co.TaxId) is { Length: > 0 } t && t == Norm(view.Seller.TaxNumber))))
+            throw new ArgumentException($"{view.InvoiceNumber} ist eine eigene Ausgangsrechnung (Verkäufer = {view.Seller.Name}), keine Eingangsrechnung.");
+
+        var supplier = view.Seller.Name?.Trim();
+        if (!force && !string.IsNullOrWhiteSpace(view.InvoiceNumber))
+        {
+            var dup = await _db.Expenses.AsNoTracking()
+                .Where(e => e.SupplierInvoiceNumber == view.InvoiceNumber && e.Supplier == supplier)
+                .Select(e => e.ExpenseNumber).FirstOrDefaultAsync(ct);
+            if (dup != null) throw new InvalidOperationException($"Rechnung {view.InvoiceNumber} von {supplier} ist bereits als {dup} erfasst.");
+        }
+
+        await using var upload = new MemoryStream(file);
+        var path = await _fs.UploadAsync(upload, fileName, contentType ?? "application/octet-stream", ct);
+
+        var date = view.InvoiceDate is { } d ? BerlinTime.Midnight(d) : DateTimeOffset.UtcNow;
+        var lineHint = view.Lines.Count switch { 0 => "", 1 => $" – {view.Lines[0].Name}", _ => $" – {view.Lines[0].Name} (+{view.Lines.Count - 1} weitere)" };
+        var groups = view.Taxes.Count > 0
+            ? view.Taxes.Select(t => (Percent: t.Percent, Net: t.Basis)).ToList()
+            : new List<(decimal Percent, decimal Net)> { (view.NetTotal == 0 ? 0 : Math.Round(view.TaxTotal / view.NetTotal * 100m), view.NetTotal) };
+        var warnings = new List<string>();
+        var count = await _db.Expenses.CountAsync(ct);
+        var created = new List<Expense>();
+        foreach (var (percent, net) in groups)
+        {
+            var pct = (int)Math.Round(percent, MidpointRounding.AwayFromZero);
+            if (pct != percent) warnings.Add($"Steuersatz {percent:0.##} % wurde auf {pct} % gerundet.");
+            var exp = new Expense
+            {
+                ExpenseNumber = $"AU-{FiscalYear.Current}-{(++count):D4}",
+                Supplier = supplier,
+                SupplierTaxId = view.Seller.VatId ?? view.Seller.TaxNumber,
+                Description = $"E-Rechnung {view.InvoiceNumber}{lineHint}" + (groups.Count > 1 ? $" · Anteil {pct} %" : ""),
+                NetAmount = net,
+                VatPercent = pct,
+                ExpenseDate = date,
+                ReceiptPath = path,
+                RetentionUntil = DateTimeOffset.UtcNow.AddYears(10),
+                SupplierInvoiceNumber = view.InvoiceNumber,
+                EInvoiceFormat = view.Format,
+            };
+            exp.Recalculate();
+            created.Add(exp);
+            _db.Expenses.Add(exp);
+        }
+        var sumGross = created.Sum(e => e.GrossAmount);
+        if (Math.Abs(sumGross - view.GrossTotal) > 0.01m)
+            warnings.Add($"Bruttosumme der Ausgaben ({sumGross:N2} €) weicht von der Rechnung ({view.GrossTotal:N2} €) ab — bitte prüfen.");
+        await _db.SaveChangesAsync(ct);
+
+        var dtos = new List<ExpenseDetailDto>();
+        foreach (var e in created) dtos.Add((await GetByIdAsync(e.Id, ct))!);
+        return new EInvoiceImportResultDto(dtos, view, warnings.Count > 0 ? string.Join(" ", warnings) : null);
+    }
+
+    public async Task<EInvoiceViewDto?> GetEInvoiceViewAsync(Guid id, CancellationToken ct)
+    {
+        var e = await _db.Expenses.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct) ?? throw new KeyNotFoundException();
+        if (string.IsNullOrEmpty(e.ReceiptPath)) return null;
+        await using var s = await _fs.DownloadAsync(e.ReceiptPath, ct);
+        using var ms = new MemoryStream(); await s.CopyToAsync(ms, ct);
+        var xml = EInvoiceImport.ExtractXml(ms.ToArray());
+        if (xml == null) return null;
+        try { return EInvoiceImport.Parse(xml); } catch { return null; }
+    }
+
     public async Task UploadReceiptAsync(Guid id, Stream stream, string fileName, string contentType, CancellationToken ct) { var e = await _db.Expenses.FindAsync(new object[] { id }, ct) ?? throw new KeyNotFoundException(); var path = await _fs.UploadAsync(stream, fileName, contentType, ct); e.ReceiptPath = path; await _db.SaveChangesAsync(ct); }
     public async Task<(Stream Stream, string ContentType, string FileName)?> DownloadReceiptAsync(Guid id, CancellationToken ct) { var e = await _db.Expenses.FindAsync(new object[] { id }, ct) ?? throw new KeyNotFoundException(); if (string.IsNullOrEmpty(e.ReceiptPath)) return null; var stream = await _fs.DownloadAsync(e.ReceiptPath, ct); return (stream, "application/octet-stream", Path.GetFileName(e.ReceiptPath)); }
 

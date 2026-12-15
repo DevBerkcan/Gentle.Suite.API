@@ -2,6 +2,7 @@ using GentleSuite.Domain.Entities;
 using GentleSuite.Domain.Enums;
 using GentleSuite.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using QuestPDF.Fluent;
 using QuestPDF.Helpers;
 using QuestPDF.Infrastructure;
@@ -123,7 +124,27 @@ public class PdfService : IPdfService
 {
     private readonly AppDbContext _db;
     private readonly IFileStorageService _storage;
-    public PdfService(AppDbContext db, IFileStorageService storage) { _db = db; _storage = storage; QuestPDF.Settings.License = LicenseType.Community; }
+    private readonly Microsoft.Extensions.DependencyInjection.IServiceScopeFactory? _scopes;
+    public PdfService(AppDbContext db, IFileStorageService storage, Microsoft.Extensions.DependencyInjection.IServiceScopeFactory? scopes = null) { _db = db; _storage = storage; _scopes = scopes; QuestPDF.Settings.License = LicenseType.Community; }
+
+    /// <summary>Name im Job-Protokoll, wenn die E-Rechnung nicht in die PDF eingebettet werden konnte (→ Zahlungs-Monitoring).</summary>
+    public const string EInvoiceEmbedJobName = "einvoice-embed";
+
+    /// <summary>Protokolliert den Einbettungsfehler in einem eigenen DbContext — der Context des Aufrufers (z. B. Abrechnungslauf)
+    /// darf dabei nicht mitgespeichert werden.</summary>
+    private void RecordEmbedFailure(Invoice inv, string error)
+    {
+        if (_scopes == null) return;
+        try
+        {
+            using var scope = _scopes.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var now = DateTimeOffset.UtcNow;
+            db.JobRunLogs.Add(new JobRunLog { JobName = EInvoiceEmbedJobName, StartedAt = now, FinishedAt = now, Succeeded = false, Failures = 1, Reference = inv.InvoiceNumber, Error = error.Length > 2000 ? error[..2000] : error });
+            db.SaveChanges();
+        }
+        catch (Exception ex) { Serilog.Log.Error(ex, "Einbettungsfehler für {InvoiceNumber} konnte nicht protokolliert werden", inv.InvoiceNumber); }
+    }
 
     private async Task<byte[]?> LoadLogoAsync(string? path)
     {
@@ -405,7 +426,7 @@ public class PdfService : IPdfService
         var contact = inv.Customer.Contacts.FirstOrDefault(c => c.IsPrimary) ?? inv.Customer.Contacts.FirstOrDefault();
         var loc = inv.Customer.Locations.FirstOrDefault(l => l.IsPrimary) ?? inv.Customer.Locations.FirstOrDefault();
         var lines = inv.Lines.OrderBy(l => l.SortOrder).ToList();
-        var vatGroups = lines.GroupBy(l => l.VatPercent).Select(g => new { Pct = g.Key, Net = g.Sum(l => l.NetTotal), Vat = g.Sum(l => l.VatAmount) }).ToList();
+        var vatGroups = Invoice.VatByRate(lines).Select(g => new { Pct = g.Pct, Net = g.Net, Vat = g.Vat }).ToList();
         var label = inv.Type == InvoiceType.Cancellation ? "Stornorechnung" : inv.Type == InvoiceType.CreditNote ? "Gutschrift" : "Rechnung";
         var isSmallBusiness = inv.TaxMode == TaxMode.SmallBusiness;
 
@@ -731,7 +752,9 @@ public class PdfService : IPdfService
                 });
             });
         }));
-        return ZugferdPdf.Generate(document, inv, co);
+        var bytes = ZugferdPdf.Generate(document, inv, co, out var embedError);
+        if (embedError != null) RecordEmbedFailure(inv, embedError);
+        return bytes;
     }
 
     /// <summary>
