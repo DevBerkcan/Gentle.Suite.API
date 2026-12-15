@@ -112,54 +112,39 @@ public class VatServiceImpl : IVatService
     {
         var from = BerlinTime.Midnight(new DateTime(req.Year, req.Month, 1));
         var to = BerlinTime.Midnight(new DateTime(req.Year, req.Month, 1).AddMonths(1));
-        var co = await _db.CompanySettings.FirstOrDefaultAsync(ct);
-        var sb = new StringBuilder();
-
-        // DATEV Header (simplified Buchungsstapel format)
-        sb.AppendLine("\"EXTF\";700;21;\"Buchungsstapel\";7;;;;;\"\";\"\";\"\";" +
-            $"\"{co?.TaxId ?? ""}\";;;;;{req.Year}0101;4;;;;;;\"\";\"\"");
-        sb.AppendLine("Umsatz (ohne Soll/Haben-Kz);Soll/Haben-Kz;WKZ Umsatz;Kurs;Basisumsatz;WKZ Basisumsatz;" +
-            "Konto;Gegenkonto (ohne BU-Schluessel);BU-Schluessel;Belegdatum;Belegfeld 1;Belegfeld 2;" +
-            "Skonto;Buchungstext");
+        var co = await _db.CompanySettings.AsNoTracking().FirstOrDefaultAsync(ct);
+        var mode = co?.DefaultTaxMode ?? TaxMode.Standard;
+        var bookings = new List<DatevExport.Booking>();
 
         if (req.IncludeInvoices)
         {
-            var invoices = await _db.Invoices.Include(i => i.Lines)
+            var invoices = await _db.Invoices.AsNoTracking().Include(i => i.Lines).Include(i => i.Customer)
                 .Where(i => i.IsFinalized && i.InvoiceDate >= from && i.InvoiceDate < to)
+                .OrderBy(i => i.InvoiceDate).ThenBy(i => i.InvoiceNumber)
                 .ToListAsync(ct);
-
-            foreach (var inv in invoices)
-            {
-                // DATEV erwartet positive Beträge; ein Storno ist die Gegenbuchung der Rechnung (umgekehrtes Soll/Haben-Kz).
-                // Stornozeilen sind negativ gespeichert — vorher ergab sign * negativ eine positive Buchung wie eine Rechnung.
-                foreach (var line in inv.Lines)
-                {
-                    var account = line.VatPercent == 19 ? "8400" : line.VatPercent == 7 ? "8300" : "8100";
-                    var effective = line.GrossTotal; // Vorzeichen wie gespeichert: negativ = Gegenbuchung (Storno, Rabatt)
-                    var amount = Math.Abs(effective).ToString("F2").Replace(".", ",");
-                    var flag = effective < 0 ? "H" : "S";
-                    var date = BerlinTime.LocalDate(inv.InvoiceDate).ToString("ddMM");
-                    sb.AppendLine($"{amount};{flag};EUR;;;;\"{account}\";\"1400\";;{date};\"{inv.InvoiceNumber}\";;;\"{line.Title}\"");
-                }
-            }
+            bookings.AddRange(invoices.SelectMany(DatevExport.InvoiceBookings));
         }
 
         if (req.IncludeExpenses)
         {
-            var expenses = await _db.Expenses.Include(e => e.Category)
+            var expenses = await _db.Expenses.AsNoTracking().Include(e => e.Category)
                 .Where(e => e.Status == ExpenseStatus.Booked && e.ExpenseDate >= from && e.ExpenseDate < to)
+                .OrderBy(e => e.ExpenseDate)
                 .ToListAsync(ct);
-
-            foreach (var exp in expenses)
-            {
-                var account = exp.Category?.AccountNumber ?? "4590";
-                var amount = exp.GrossAmount.ToString("F2").Replace(".", ",");
-                var date = exp.ExpenseDate.ToString("ddMM");
-                sb.AppendLine($"{amount};S;EUR;;;;\"{account}\";\"1600\";;{date};\"{exp.ExpenseNumber ?? ""}\";;;\"{exp.Supplier ?? exp.Description ?? ""}\"");
-            }
+            bookings.AddRange(expenses.Select(e => DatevExport.ExpenseBooking(e, mode)));
         }
 
-        return Encoding.GetEncoding("iso-8859-1").GetBytes(sb.ToString());
+        if (req.IncludeJournal)
+        {
+            // Nur manuelle Buchungssätze — automatisch zu Rechnungen/Ausgaben erzeugte wären sonst doppelt.
+            var entries = await _db.JournalEntries.AsNoTracking().Include(j => j.Lines)
+                .Where(j => j.Status == JournalEntryStatus.Posted && j.InvoiceId == null && j.ExpenseId == null && j.BookingDate >= from && j.BookingDate < to)
+                .OrderBy(j => j.BookingDate)
+                .ToListAsync(ct);
+            foreach (var je in entries) bookings.AddRange(DatevExport.JournalBookings(je, out _));
+        }
+
+        return DatevExport.Write(bookings, co, req.Year, req.Month, DateTime.UtcNow);
     }
 
     public async Task<byte[]> GenerateElsterXmlAsync(int year, int month, CancellationToken ct)
