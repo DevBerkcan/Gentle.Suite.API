@@ -10,7 +10,8 @@ namespace GentleSuite.Infrastructure.Services;
 /// DATEV-Buchungsstapel (EXTF, Version 700, Kategorie 21, Formatversion 13), Kontenrahmen SKR03.
 /// Erlöse: Konto 1400 (Forderungen) an Erlöskonto, je Rechnung und Steuersatz eine Buchung (Bruttobetrag):
 ///   Kleinunternehmer (§ 19 UStG) → 8195 ohne Steuer; Reverse Charge (§ 13b) → 8337;
-///   Regelbesteuerung → 8400 (19 %) / 8300 (7 %) als Automatikkonten (DATEV rechnet die USt heraus), 0 % → 8200.
+///   Regelbesteuerung → 8400 (19 %) / 8300 (7 %) als Automatikkonten (DATEV rechnet die USt heraus), 0 % → 8200
+///   (als Kleinunternehmer 8195).
 /// Ausgaben: Aufwandskonto an 1600 (Verbindlichkeiten), brutto; bei Regelbesteuerung mit BU-Schlüssel 9 (19 % VSt)
 /// bzw. 8 (7 % VSt), als Kleinunternehmer ohne Vorsteuer (kein Vorsteuerabzug).
 /// Negative Beträge (Storno, Gutschrift) werden als positive Beträge mit Haben-Kennzeichen ausgegeben.
@@ -28,15 +29,17 @@ public static class DatevExport
 
     public record Booking(decimal Amount, string Account, string ContraAccount, string? TaxKey, DateTime Date, string Document, string Text);
 
-    public static string RevenueAccount(TaxMode mode, int vatPercent) => mode switch
+    /// <param name="companyMode">Steuermodus des Unternehmens: Als Kleinunternehmer gehen auch ältere Rechnungen, die als
+    /// "Regelbesteuerung 0 %" gespeichert sind, auf 8195 — sie sind Umsätze ohne Umsatzsteuer nach § 19.</param>
+    public static string RevenueAccount(TaxMode mode, int vatPercent, TaxMode companyMode = TaxMode.Standard) => mode switch
     {
         TaxMode.SmallBusiness => RevenueSmallBusiness,
         TaxMode.ReverseCharge => RevenueReverseCharge,
-        _ => vatPercent switch { 19 => Revenue19, 7 => Revenue7, _ => RevenueTaxFree }
+        _ => vatPercent switch { 19 => Revenue19, 7 => Revenue7, _ => companyMode == TaxMode.SmallBusiness ? RevenueSmallBusiness : RevenueTaxFree }
     };
 
     /// <summary>Erlösbuchungen einer finalisierten Rechnung (Summen wie gespeichert, bei Regelbesteuerung je Steuersatz).</summary>
-    public static IEnumerable<Booking> InvoiceBookings(Invoice inv)
+    public static IEnumerable<Booking> InvoiceBookings(Invoice inv, TaxMode companyMode = TaxMode.Standard)
     {
         var date = BerlinTime.LocalDate(inv.InvoiceDate);
         var text = $"{(inv.Type == InvoiceType.Cancellation ? "Storno " : "")}{inv.Customer?.CompanyName ?? inv.Subject ?? ""}".Trim();
@@ -50,7 +53,7 @@ public static class DatevExport
         {
             var gross = g.Net + g.Vat;
             if (gross != 0)
-                yield return new Booking(gross, Receivables, RevenueAccount(TaxMode.Standard, (int)g.Pct), null, date, inv.InvoiceNumber ?? "", text);
+                yield return new Booking(gross, Receivables, RevenueAccount(TaxMode.Standard, (int)g.Pct, companyMode), null, date, inv.InvoiceNumber ?? "", text);
         }
     }
 
