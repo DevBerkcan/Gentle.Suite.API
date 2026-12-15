@@ -20,62 +20,78 @@ public class VatServiceImpl : IVatService
         // Monatsgrenzen nach Berliner Zeit (wie Belegdatum und Nummernkreise), nicht UTC.
         var from = BerlinTime.Midnight(new DateTime(year, month, 1));
         var to = BerlinTime.Midnight(new DateTime(year, month, 1).AddMonths(1));
+        var co = await _db.CompanySettings.AsNoTracking().FirstOrDefaultAsync(ct);
+        var smallBusiness = co?.DefaultTaxMode == TaxMode.SmallBusiness;
 
-        // Finalized invoices in period
-        var invoices = await _db.Invoices.Include(i => i.Lines)
-            .Where(i => i.IsFinalized && i.InvoiceDate >= from && i.InvoiceDate < to && i.Type != InvoiceType.Cancellation)
-            .ToListAsync(ct);
-
-        // Cancellation invoices reduce output
-        var cancellations = await _db.Invoices.Include(i => i.Lines)
-            .Where(i => i.IsFinalized && i.InvoiceDate >= from && i.InvoiceDate < to && i.Type == InvoiceType.Cancellation)
+        // Rechnungen und Stornos des Zeitraums. Stornozeilen tragen bereits das umgekehrte Vorzeichen des stornierten
+        // Belegs → wie gespeichert addieren; ein positives Storno ist das Storno eines Stornos.
+        var invoices = await _db.Invoices.AsNoTracking().Include(i => i.Lines)
+            .Where(i => i.IsFinalized && i.InvoiceDate >= from && i.InvoiceDate < to)
+            .OrderBy(i => i.InvoiceDate).ThenBy(i => i.InvoiceNumber)
             .ToListAsync(ct);
 
         var invoiceLines = new List<VatReportLineDto>();
-        decimal outputVat19 = 0, outputVat7 = 0, netBase19 = 0, netBase7 = 0;
+        decimal outputVat19 = 0, outputVat7 = 0, netBase19 = 0, netBase7 = 0, noVatRevenue = 0, reverseChargeNet = 0;
+        var vatDocuments = new List<string>();
 
         foreach (var inv in invoices)
         {
+            var prefix = inv.Type == InvoiceType.Cancellation ? "[Storno] " : "";
+            // Steuer nur, wenn die Rechnung sie auch ausweist: Kleinunternehmer- und Reverse-Charge-Rechnungen enthalten keine USt,
+            // egal welcher Satz an der Position steht.
+            var withVat = inv.TaxMode == TaxMode.Standard;
             foreach (var line in inv.Lines)
             {
-                if (line.VatPercent == 19) { outputVat19 += line.VatAmount; netBase19 += line.NetTotal; }
-                else if (line.VatPercent == 7) { outputVat7 += line.VatAmount; netBase7 += line.NetTotal; }
-                invoiceLines.Add(new VatReportLineDto(inv.InvoiceNumber, inv.InvoiceDate, line.Title, line.NetTotal, line.VatAmount, line.VatPercent));
+                var net = Invoice.Cent(line.NetTotal);
+                var pct = withVat ? line.VatPercent : 0;
+                invoiceLines.Add(new VatReportLineDto(inv.InvoiceNumber, inv.InvoiceDate, prefix + line.Title, net, withVat ? Invoice.Cent(line.VatAmount) : 0, pct));
             }
-        }
-
-        // Subtract cancellations
-        foreach (var inv in cancellations)
-        {
-            // Stornozeilen tragen bereits das umgekehrte Vorzeichen des stornierten Belegs (UnitPrice = -Original) → so
-            // wie gespeichert addieren. Früher wurden sie nochmals abgezogen (doppelt negiert). Ein positives Storno ist
-            // das Storno eines Stornos und hebt dieses wieder auf.
-            foreach (var line in inv.Lines)
+            if (inv.TaxMode == TaxMode.ReverseCharge) { reverseChargeNet += inv.NetTotal; continue; }
+            if (!withVat) { noVatRevenue += inv.NetTotal; continue; }
+            var docHasVat = false;
+            foreach (var g in Invoice.VatByRate(inv.Lines))
             {
-                var net = line.NetTotal; var vat = line.VatAmount;
-                if (line.VatPercent == 19) { outputVat19 += vat; netBase19 += net; }
-                else if (line.VatPercent == 7) { outputVat7 += vat; netBase7 += net; }
-                invoiceLines.Add(new VatReportLineDto(inv.InvoiceNumber, inv.InvoiceDate, $"[Storno] {line.Title}", net, vat, line.VatPercent));
+                if (g.Pct == 19) { netBase19 += g.Net; outputVat19 += g.Vat; docHasVat |= g.Vat != 0; }
+                else if (g.Pct == 7) { netBase7 += g.Net; outputVat7 += g.Vat; docHasVat |= g.Vat != 0; }
+                else noVatRevenue += g.Net;
             }
+            if (docHasVat && inv.InvoiceNumber != null) vatDocuments.Add(inv.InvoiceNumber);
         }
 
-        // Booked expenses in period (Vorsteuer)
-        var expenses = await _db.Expenses
+        // Gebuchte Ausgaben (Vorsteuer). Kleinunternehmer dürfen keine Vorsteuer abziehen (§ 19 Abs. 1 UStG).
+        var expenses = await _db.Expenses.AsNoTracking()
             .Where(e => e.Status == ExpenseStatus.Booked && e.ExpenseDate >= from && e.ExpenseDate < to)
+            .OrderBy(e => e.ExpenseDate)
             .ToListAsync(ct);
-
-        decimal inputVat = 0;
-        var expenseLines = new List<VatReportLineDto>();
-        foreach (var exp in expenses)
-        {
-            inputVat += exp.VatAmount;
-            expenseLines.Add(new VatReportLineDto(exp.ExpenseNumber ?? "", exp.ExpenseDate, exp.Description ?? exp.Supplier ?? "", exp.NetAmount, exp.VatAmount, exp.VatPercent));
-        }
+        var expenseLines = expenses.Select(e => new VatReportLineDto(e.ExpenseNumber ?? "", e.ExpenseDate, e.Description ?? e.Supplier ?? "", e.NetAmount, e.VatAmount, e.VatPercent)).ToList();
+        var inputVat = smallBusiness ? 0 : expenses.Sum(e => e.VatAmount);
 
         var totalOutputVat = outputVat19 + outputVat7;
+        // Kleinunternehmer: ausgewiesene USt wird nach § 14c UStG geschuldet (KZ 69), nicht als Umsatz zu 19 %/7 % (KZ 81/86).
+        var unjustifiedVat = smallBusiness ? totalOutputVat : 0;
         var payableTax = totalOutputVat - inputVat;
 
-        return new VatReportDto(year, month, outputVat19, outputVat7, totalOutputVat, inputVat, payableTax, netBase19, netBase7, invoiceLines, expenseLines);
+        var kz = new List<VatKennzahlDto>();
+        if (smallBusiness)
+        {
+            if (unjustifiedVat != 0)
+            {
+                kz.Add(new("69", "In Rechnungen unrichtig oder unberechtigt ausgewiesene Steuerbeträge (§ 14c UStG)", unjustifiedVat));
+                kz.Add(new("83", "Verbleibende Umsatzsteuer-Vorauszahlung", payableTax));
+            }
+        }
+        else
+        {
+            kz.Add(new("81", "Steuerpflichtige Umsätze 19 % – Bemessungsgrundlage (volle Euro)", Math.Truncate(netBase19)));
+            kz.Add(new("86", "Steuerpflichtige Umsätze 7 % – Bemessungsgrundlage (volle Euro)", Math.Truncate(netBase7)));
+            if (reverseChargeNet != 0) kz.Add(new("46", "Sonstige Leistungen an Unternehmer im übrigen EU-Gebiet (§ 13b, ohne USt) – volle Euro", Math.Truncate(reverseChargeNet)));
+            kz.Add(new("66", "Vorsteuerbeträge aus Rechnungen von anderen Unternehmern", inputVat));
+            kz.Add(new("83", payableTax >= 0 ? "Verbleibende Umsatzsteuer-Vorauszahlung" : "Verbleibender Überschuss (mit Minuszeichen)", payableTax));
+        }
+
+        return new VatReportDto(year, month, outputVat19, outputVat7, totalOutputVat, inputVat, payableTax, netBase19, netBase7, invoiceLines, expenseLines,
+            smallBusiness, noVatRevenue, unjustifiedVat, vatDocuments, reverseChargeNet, kz,
+            smallBusiness ? expenses.Sum(e => e.VatAmount) : 0);
     }
 
     public async Task<VatPeriodDto> SubmitVatPeriodAsync(int year, int month, CancellationToken ct)
@@ -167,19 +183,11 @@ public class VatServiceImpl : IVatService
                     new XElement("Steuernummer", co?.TaxId ?? ""),
                     new XElement("UStIdNr", co?.VatId ?? "")
                 ),
+                report.SmallBusiness && (report.Kennzahlen?.Count ?? 0) == 0
+                    ? new XComment("Kleinunternehmer (§ 19 UStG): in diesem Zeitraum keine USt ausgewiesen – keine Voranmeldung erforderlich.")
+                    : null,
                 new XElement("Kennzahlen",
-                    new XComment("KZ 81 + 83: Steuerpflichtige Umsätze 19%"),
-                    new XElement("Kz81", new XAttribute("Bezeichnung", "Lieferungen/Leistungen 19% – Nettobetrag"), Fmt(report.NetBase19)),
-                    new XElement("Kz83", new XAttribute("Bezeichnung", "Umsatzsteuer 19%"), Fmt(report.OutputVat19)),
-                    new XComment("KZ 86 + 85: Steuerpflichtige Umsätze 7%"),
-                    new XElement("Kz86", new XAttribute("Bezeichnung", "Lieferungen/Leistungen 7% – Nettobetrag"), Fmt(report.NetBase7)),
-                    new XElement("Kz85", new XAttribute("Bezeichnung", "Umsatzsteuer 7%"), Fmt(report.OutputVat7)),
-                    new XComment("KZ 66: Vorsteuer aus Eingangsrechnungen"),
-                    new XElement("Kz66", new XAttribute("Bezeichnung", "Abziehbare Vorsteuerbeträge"), Fmt(report.InputVat)),
-                    new XComment("KZ 69 oder KZ 67: Zahllast / Erstattung"),
-                    new XElement("Kz69", new XAttribute("Bezeichnung", "Verbleibende USt-Zahllast (wenn positiv)"), Fmt(Math.Max(0, report.PayableTax))),
-                    new XElement("Kz67", new XAttribute("Bezeichnung", "Erstattungsbetrag (wenn Überschuss)"), Fmt(Math.Max(0, -report.PayableTax)))
-                )
+                    (report.Kennzahlen ?? new()).Select(k => new XElement("Kz" + k.Kz, new XAttribute("Bezeichnung", k.Label), Fmt(k.Value))))
             )
         );
 
