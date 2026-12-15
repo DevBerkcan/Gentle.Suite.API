@@ -35,6 +35,8 @@ public static class SchemaPatches
         await db.Database.ExecuteSqlRawAsync("""IF COL_LENGTH('Expenses','SupplierInvoiceNumber') IS NULL ALTER TABLE "Expenses" ADD "SupplierInvoiceNumber" NVARCHAR(100) NULL;""");
         await db.Database.ExecuteSqlRawAsync("""IF COL_LENGTH('Expenses','EInvoiceFormat') IS NULL ALTER TABLE "Expenses" ADD "EInvoiceFormat" NVARCHAR(100) NULL;""");
         await db.Database.ExecuteSqlRawAsync("""IF COL_LENGTH('Customers','EInvoiceBuyerReference') IS NULL ALTER TABLE "Customers" ADD "EInvoiceBuyerReference" NVARCHAR(100) NULL;""");
+        await db.Database.ExecuteSqlRawAsync("""IF COL_LENGTH('CompanySettings','DatevConsultantNumber') IS NULL ALTER TABLE "CompanySettings" ADD "DatevConsultantNumber" NVARCHAR(20) NULL;""");
+        await db.Database.ExecuteSqlRawAsync("""IF COL_LENGTH('CompanySettings','DatevClientNumber') IS NULL ALTER TABLE "CompanySettings" ADD "DatevClientNumber" NVARCHAR(20) NULL;""");
         await db.Database.ExecuteSqlRawAsync("""IF COL_LENGTH('CompanySettings','QuoteAboutText') IS NULL ALTER TABLE "CompanySettings" ADD "QuoteAboutText" NVARCHAR(MAX) NULL;""");
         // Zahlungsart je Serienrechnung (0 = Mollie-Einzug, 1 = nur Rechnungsversand/Überweisung). Purely additive with
         // DEFAULT 0, so every existing subscription keeps Mollie. Early: every CustomerSubscriptions query selects it.

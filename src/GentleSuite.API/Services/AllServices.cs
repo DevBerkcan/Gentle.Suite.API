@@ -1379,6 +1379,13 @@ public class CompanySettingsServiceImpl : ICompanySettingsService
     private readonly AppDbContext _db; private readonly IMapper _m;
     public CompanySettingsServiceImpl(AppDbContext db, IMapper m) { _db = db; _m = m; }
     public async Task<CompanySettingsDto> GetAsync(CancellationToken ct) { var s = await _db.CompanySettings.FirstOrDefaultAsync(ct) ?? new CompanySettings(); return _m.Map<CompanySettingsDto>(s); }
+    private static string? DatevNumber(string raw, long min, long max, string label)
+    {
+        var v = raw.Trim();
+        if (v.Length == 0) return null;
+        if (!long.TryParse(v, out var n) || n < min || n > max || !v.All(char.IsDigit)) throw new ArgumentException($"DATEV-{label}: bitte eine Zahl zwischen {min} und {max} eingeben.");
+        return n.ToString();
+    }
     public async Task<CompanySettingsDto> UpdateAsync(UpdateCompanySettingsRequest req, CancellationToken ct)
     {
         var s = await _db.CompanySettings.FirstOrDefaultAsync(ct);
@@ -1401,6 +1408,9 @@ public class CompanySettingsServiceImpl : ICompanySettingsService
         // null = vom Client nicht gesendet → unverändert; Leerstring = Kapitel "Über uns" ausblenden.
         if (req.QuoteAboutText != null) s.QuoteAboutText = req.QuoteAboutText.Trim().Length > 0 ? req.QuoteAboutText.Trim()[..Math.Min(req.QuoteAboutText.Trim().Length, 4000)] : null;
         if (req.QuoteFollowUpEmailToCustomer is bool fe) s.QuoteFollowUpEmailToCustomer = fe;
+        // null = nicht gesendet → unverändert; Leerstring = löschen. DATEV: Berater 1001–9999999, Mandant 1–99999.
+        if (req.DatevConsultantNumber != null) s.DatevConsultantNumber = DatevNumber(req.DatevConsultantNumber, 1001, 9_999_999, "Beraternummer");
+        if (req.DatevClientNumber != null) s.DatevClientNumber = DatevNumber(req.DatevClientNumber, 1, 99_999, "Mandantennummer");
         if (req.DefaultTaxMode == TaxMode.SmallBusiness)
         {
             var draftInvoices = await _db.Invoices.Include(i => i.Lines)

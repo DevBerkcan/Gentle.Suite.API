@@ -142,4 +142,7 @@ public class CompanySettings : BaseEntity
     public int QuoteFollowUpDays { get; set; } = 7;           // Nachfass-Aufgabe X Tage nach Versand
     public bool QuoteFollowUpEmailToCustomer { get; set; }    // zusätzlich Erinnerungsmail an den Kunden
     public string? QuoteAboutText { get; set; }               // "Über uns" – erstes Kapitel jedes Angebots-PDFs; leer = Kapitel entfällt
+    // DATEV-Export: Berater- und Mandantennummer aus der Kanzlei (Kopfzeile des Buchungsstapels)
+    public string? DatevConsultantNumber { get; set; }
+    public string? DatevClientNumber { get; set; }
 }
