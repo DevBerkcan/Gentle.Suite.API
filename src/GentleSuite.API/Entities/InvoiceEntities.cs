@@ -120,7 +120,10 @@ public class InvoiceLine : BaseEntity
     public int LineType { get; set; }
     public decimal DiscountPercent { get; set; } = 0;
 
-    public decimal NetTotal => Quantity * UnitPrice;
+    /// <summary>Menge × Preis vor Rabatt.</summary>
+    public decimal GrossLineAmount => Quantity * UnitPrice;
+    /// <summary>Positionsnetto nach Positionsrabatt (DiscountPercent).</summary>
+    public decimal NetTotal => DiscountPercent == 0 ? GrossLineAmount : GrossLineAmount * (1 - DiscountPercent / 100m);
     public decimal VatAmount => NetTotal * (VatPercent / 100m);
     public decimal GrossTotal => NetTotal + VatAmount;
 }
