@@ -265,7 +265,10 @@ public record CreateJournalEntryLineRequest(string AccountNumber, string Account
 
 // === Tax ===
 public record VatPeriodDto(Guid Id, int Year, int Month, bool IsQuarterly, decimal OutputVat, decimal InputVat, decimal PayableTax, bool IsSubmitted);
-public record VatReportDto(int Year, int Month, decimal OutputVat19, decimal OutputVat7, decimal TotalOutputVat, decimal InputVat, decimal PayableTax, decimal NetBase19, decimal NetBase7, List<VatReportLineDto> InvoiceLines, List<VatReportLineDto> ExpenseLines);
+public record VatReportDto(int Year, int Month, decimal OutputVat19, decimal OutputVat7, decimal TotalOutputVat, decimal InputVat, decimal PayableTax, decimal NetBase19, decimal NetBase7, List<VatReportLineDto> InvoiceLines, List<VatReportLineDto> ExpenseLines,
+    bool SmallBusiness = false, decimal NoVatRevenue = 0, decimal UnjustifiedVat = 0, List<string>? VatDocuments = null, decimal ReverseChargeNet = 0, List<VatKennzahlDto>? Kennzahlen = null, decimal NonDeductibleInputVat = 0);
+/// <summary>ELSTER-Kennzahl der UStVA (Ausfüllhilfe): KZ 81/86/46 in vollen Euro, alle übrigen mit Cent.</summary>
+public record VatKennzahlDto(string Kz, string Label, decimal Value);
 public record VatReportLineDto(string DocumentNumber, DateTimeOffset Date, string? Description, decimal NetAmount, decimal VatAmount, int VatPercent);
 
 // === DATEV ===
