@@ -1293,7 +1293,10 @@ public class ExpenseServiceImpl : IExpenseService
     }
 
     public async Task UploadReceiptAsync(Guid id, Stream stream, string fileName, string contentType, CancellationToken ct) { var e = await _db.Expenses.FindAsync(new object[] { id }, ct) ?? throw new KeyNotFoundException(); var path = await _fs.UploadAsync(stream, fileName, contentType, ct); e.ReceiptPath = path; await _db.SaveChangesAsync(ct); }
-    public async Task<(Stream Stream, string ContentType, string FileName)?> DownloadReceiptAsync(Guid id, CancellationToken ct) { var e = await _db.Expenses.FindAsync(new object[] { id }, ct) ?? throw new KeyNotFoundException(); if (string.IsNullOrEmpty(e.ReceiptPath)) return null; var stream = await _fs.DownloadAsync(e.ReceiptPath, ct); return (stream, "application/octet-stream", Path.GetFileName(e.ReceiptPath)); }
+    public async Task<(Stream Stream, string ContentType, string FileName)?> DownloadReceiptAsync(Guid id, CancellationToken ct) { var e = await _db.Expenses.FindAsync(new object[] { id }, ct) ?? throw new KeyNotFoundException(); if (string.IsNullOrEmpty(e.ReceiptPath)) return null; var stream = await _fs.DownloadAsync(e.ReceiptPath, ct);
+        // Gespeichert wird unter einer Id – heruntergeladen wird "Beleg_2026-12-03_Lieferant.pdf"
+        var name = DocFileName.Build(Path.GetExtension(e.ReceiptPath), "Beleg", BerlinTime.LocalDate(e.ExpenseDate).ToString("yyyy-MM-dd"), e.Supplier ?? e.Description);
+        return (stream, DocFileName.ContentType(name), name); }
 
     private async Task ValidateExpenseRequestAsync(Guid? categoryId, decimal netAmount, int vatPercent, CancellationToken ct)
     {
