@@ -145,7 +145,7 @@ builder.Services.AddSwaggerGen(c =>
 
 var allowedOrigins = builder.Configuration.GetSection("AllowedOrigins").Get<string[]>()
     ?? new[] { "https://gentlesuite.vercel.app", "http://localhost:3000" };
-builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.WithOrigins(allowedOrigins).AllowAnyMethod().AllowAnyHeader()));
+builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.WithOrigins(allowedOrigins).AllowAnyMethod().AllowAnyHeader().WithExposedHeaders("Content-Disposition")));
 
 builder.Services.AddRateLimiter(o =>
 {

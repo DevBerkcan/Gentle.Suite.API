@@ -259,7 +259,13 @@ public class QuotesController(IQuoteService svc) : ControllerBase
     [HttpPost("from-template/{customerId}/{templateId}")] public async Task<ActionResult<QuoteDetailDto>> FromTemplate(Guid customerId, Guid templateId) => Ok(await svc.CreateFromTemplateAsync(customerId, templateId));
     [HttpPut("{id}/lines")] public async Task<ActionResult<QuoteDetailDto>> UpdateLines(Guid id, List<CreateQuoteLineRequest> lines) => Ok(await svc.UpdateLinesAsync(id, lines));
     [HttpPost("{id}/send")] public async Task<IActionResult> Send(Guid id, SendQuoteRequest req) { await svc.SendAsync(id, req); return NoContent(); }
-    [HttpGet("{id}/pdf"), AllowAnonymous] public async Task<IActionResult> Pdf(Guid id) => File(await svc.GeneratePdfAsync(id), "application/pdf", $"Angebot.pdf");
+    [HttpGet("{id}/pdf"), AllowAnonymous]
+    public async Task<IActionResult> Pdf(Guid id, [FromServices] AppDbContext db, CancellationToken ct)
+    {
+        var pdf = await svc.GeneratePdfAsync(id, ct);
+        var q = await db.Quotes.AsNoTracking().Where(x => x.Id == id).Select(x => new { x.QuoteNumber, Customer = x.Customer.CompanyName }).FirstOrDefaultAsync(ct);
+        return File(pdf, "application/pdf", GentleSuite.Infrastructure.Services.DocFileName.Build(".pdf", "Angebot", q?.QuoteNumber, q?.Customer));
+    }
     [HttpGet("templates")] public async Task<ActionResult<List<QuoteTemplateDto>>> Templates() => Ok(await svc.GetTemplatesAsync());
     [HttpPost("templates")] public async Task<ActionResult<QuoteTemplateDto>> CreateTemplate(CreateQuoteTemplateRequest req) => Ok(await svc.CreateTemplateAsync(req));
     [HttpPut("templates/{id}")] public async Task<ActionResult<QuoteTemplateDto>> UpdateTemplate(Guid id, UpdateQuoteTemplateRequest req) => Ok(await svc.UpdateTemplateAsync(id, req));
@@ -315,7 +321,13 @@ public class InvoicesController(IInvoiceService svc) : ControllerBase
     /// <summary>Verschiebt den geplanten SEPA-Einzug einer Abo-Rechnung (nur "scheduled", ohne laufende Mollie-Zahlung).</summary>
     [HttpPost("{id}/collection-date"), Authorize(Policy = "AdminOnly")] public async Task<ActionResult<SubscriptionInvoiceDto>> RescheduleCollection(Guid id, RescheduleCollectionRequest req) => Ok(await svc.RescheduleCollectionAsync(id, req));
     [HttpPost("from-time-entries")] public async Task<ActionResult<InvoiceDetailDto>> FromTimeEntries(CreateInvoiceFromTimeEntriesRequest req) => Ok(await svc.CreateFromTimeEntriesAsync(req));
-    [HttpGet("{id}/pdf")] public async Task<IActionResult> Pdf(Guid id) => File(await svc.GeneratePdfAsync(id), "application/pdf", $"Rechnung.pdf");
+    [HttpGet("{id}/pdf")]
+    public async Task<IActionResult> Pdf(Guid id, [FromServices] AppDbContext db, CancellationToken ct)
+    {
+        var pdf = await svc.GeneratePdfAsync(id, ct);
+        var i = await db.Invoices.AsNoTracking().Where(x => x.Id == id).Select(x => new { x.InvoiceNumber, Storno = x.CancellationOfInvoiceId != null, Customer = x.Customer.CompanyName }).FirstOrDefaultAsync(ct);
+        return File(pdf, "application/pdf", GentleSuite.Infrastructure.Services.DocFileName.Build(".pdf", i?.Storno == true ? "Storno" : "Rechnung", i?.InvoiceNumber, i?.Customer));
+    }
     [HttpGet("export.csv")]
     public async Task<IActionResult> ExportCsv([FromServices] AppDbContext db, [FromQuery] InvoiceStatus? status, [FromQuery] Guid? customerId, [FromQuery] string? kind)
     {
@@ -670,7 +682,13 @@ public class AgencyContractsController(IAgencyContractService svc) : ControllerB
     [HttpPost("from-wizard")] public async Task<ActionResult<AgencyContractDto>> CreateFromWizard(GenerateContractRequest req) => Ok(await svc.CreateFromWizardAsync(req));
     [HttpPut("{id}/sections")] public async Task<ActionResult<AgencyContractDto>> UpdateSections(Guid id, UpdateAgencyContractSectionsRequest req) => Ok(await svc.UpdateSectionsAsync(id, req));
     [HttpPost("{id}/sign-and-send")] public async Task<ActionResult<AgencyContractDto>> SignAndSend(Guid id) => Ok(await svc.SignAndSendAsync(id));
-    [HttpGet("{id}/pdf")] public async Task<IActionResult> Pdf(Guid id) => File(await svc.GeneratePdfAsync(id), "application/pdf", "Agenturvertrag.pdf");
+    [HttpGet("{id}/pdf")]
+    public async Task<IActionResult> Pdf(Guid id, [FromServices] AppDbContext db, CancellationToken ct)
+    {
+        var pdf = await svc.GeneratePdfAsync(id, ct);
+        var c = await db.AgencyContracts.AsNoTracking().Where(x => x.Id == id).Select(x => new { x.ContractNumber, Customer = x.Customer.CompanyName }).FirstOrDefaultAsync(ct);
+        return File(pdf, "application/pdf", GentleSuite.Infrastructure.Services.DocFileName.Build(".pdf", "Vertrag", c?.ContractNumber, c?.Customer));
+    }
 }
 
 [ApiController, Route("api/estimates"), Authorize]
